@@ -11,6 +11,9 @@ import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:yakushiin_player/model/gateway_setting.dart';
 import 'package:yakushiin_player/model/runtime.dart';
+import 'package:yakushiin_player/model/yakushiin_audio_session.dart';
+import 'package:yakushiin_player/model/yakushiin_background_player.dart';
+import 'package:yakushiin_player/model/yakushiin_deeplink.dart';
 import 'package:yakushiin_player/model/yakushiin_logger.dart';
 import 'package:yakushiin_player/theme/font.dart';
 import 'package:yakushiin_player/yakushiin_widgets/custom_switch_with_description.dart';
@@ -29,6 +32,8 @@ class _SettingsPageState extends State<SettingsPage> {
   TextEditingController weatherApiTokenController = TextEditingController();
   bool tvMode = false;
   String anime4kMode = "off";
+  String audioChannel = audioChannelMusic;
+  bool deepLinkEnabled = false;
   final GlobalKey _formKey = GlobalKey<FormState>();
 
   // Anime4K 设置档位：off / Fast / HQ（A/B/C 模式由播放器根据视频分辨率动态决定）
@@ -36,6 +41,12 @@ class _SettingsPageState extends State<SettingsPage> {
     "off": "关闭",
     "Fast": "快速（性能优先，适合较低端 GPU）",
     "HQ": "高质量（画质优先，需要较强 GPU）",
+  };
+
+  // 声音通道档位：导航通道仅在移动端提供
+  static const Map<String, String> _audioChannelLabels = {
+    audioChannelMusic: "音乐（默认）",
+    audioChannelNavigation: "导航",
   };
 
   /// 兼容旧版取值（A_HQ/B_HQ/C_HQ → HQ，*_Fast → Fast）
@@ -47,6 +58,14 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   @override
+  void dispose() {
+    gatewayAddressController.dispose();
+    gatewayTokenController.dispose();
+    weatherApiTokenController.dispose();
+    super.dispose();
+  }
+
+  @override
   void initState() {
     super.initState();
 
@@ -54,11 +73,20 @@ class _SettingsPageState extends State<SettingsPage> {
       try {
         setState(() {
           gatewayAddressController.text =
-              "${yakushiinRuntimeEnvironment.dataEngineForGatewaySetting.getAt(0)?.gatewayAddress}";
+              yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+                  .getAt(0)
+                  ?.gatewayAddress ??
+              "";
           gatewayTokenController.text =
-              "${yakushiinRuntimeEnvironment.dataEngineForGatewaySetting.getAt(0)?.gatewayToken}";
+              yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+                  .getAt(0)
+                  ?.gatewayToken ??
+              "";
           weatherApiTokenController.text =
-              "${yakushiinRuntimeEnvironment.dataEngineForGatewaySetting.getAt(0)?.weatherApiToken}";
+              yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+                  .getAt(0)
+                  ?.weatherApiToken ??
+              "";
           tvMode =
               yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
                   .getAt(0)
@@ -70,6 +98,16 @@ class _SettingsPageState extends State<SettingsPage> {
                     ?.anime4kMode ??
                 "off",
           );
+          audioChannel =
+              yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+                  .getAt(0)
+                  ?.audioChannel ??
+              audioChannelMusic;
+          deepLinkEnabled =
+              yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+                  .getAt(0)
+                  ?.deepLinkEnabled ??
+              false;
         });
       } catch (e) {
         yakushiinLogger.e("initState 拉取网关配置失败或尚未配置过网关信息！异常信息：$e");
@@ -230,6 +268,72 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ],
                     ),
+                    if (!yakushiinRuntimeEnvironment.isDesktopPlatform) ...[
+                      const Divider(),
+                      Row(
+                        children: [
+                          const Icon(Icons.volume_up),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text("声音通道", style: styleFontSimkai),
+                                Text(
+                                  "导航通道下，导航播报时本应用不主动压低音量或暂停，尽量与导航保持同音量输出；受系统/车机限制，效果可能不完整。保存后生效。",
+                                  style: styleFontSimkai,
+                                ),
+                                DropdownButton<String>(
+                                  value:
+                                      _audioChannelLabels.containsKey(
+                                        audioChannel,
+                                      )
+                                      ? audioChannel
+                                      : audioChannelMusic,
+                                  isExpanded: true,
+                                  items:
+                                      _audioChannelLabels.entries
+                                          .map(
+                                            (e) => DropdownMenuItem(
+                                              value: e.key,
+                                              child: Text(
+                                                e.value,
+                                                style: styleFontSimkai,
+                                              ),
+                                            ),
+                                          )
+                                          .toList(),
+                                  onChanged: (value) {
+                                    setState(
+                                      () => audioChannel =
+                                          value ?? audioChannelMusic,
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (yakushiinRuntimeEnvironment.isAndroidPlatform)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: CustomSwitchWithDescription(
+                                value: deepLinkEnabled,
+                                onChanged: (value) {
+                                  setState(() => deepLinkEnabled = value);
+                                },
+                                title: "注册 lys:// 链接",
+                                description:
+                                    "开启后系统可通过 lys:// 链接打开本应用（保存后生效，链接内容不会被执行）",
+                                leading: const Icon(Icons.link),
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                              ),
+                            ),
+                          ],
+                        ),
+                    ],
                     Padding(
                       padding: const EdgeInsets.only(top: 28.0),
                       child: Column(
@@ -266,8 +370,29 @@ class _SettingsPageState extends State<SettingsPage> {
                                                         .text,
                                                 tvMode: tvMode,
                                                 anime4kMode: anime4kMode,
+                                                audioChannel: audioChannel,
+                                                deepLinkEnabled:
+                                                    deepLinkEnabled,
                                               ),
                                             );
+                                        // 保存成功后立即应用（仅移动端生效）
+                                        if (!yakushiinRuntimeEnvironment
+                                            .isDesktopPlatform) {
+                                          await applyAudioSessionConfiguration(
+                                            channel: audioChannel,
+                                          );
+                                          // 正在播放时按新通道重新校准音频焦点
+                                          await syncAudioSessionFocusWithPlayback(
+                                            yakushiinBackgroundPlayerHandler
+                                                .playbackState
+                                                .value
+                                                .playing,
+                                            force: true,
+                                          );
+                                          await setDeepLinkEnabled(
+                                            deepLinkEnabled,
+                                          );
+                                        }
                                         BotToast.showSimpleNotification(
                                           duration: const Duration(seconds: 2),
                                           hideCloseButton: false,

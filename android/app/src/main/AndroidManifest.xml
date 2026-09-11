@@ -2,13 +2,13 @@
     <application
         android:label="YakushiinPlayer"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true">
         <activity
-	        android:usesCleartextTraffic="true"
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:taskAffinity=""
+            android:taskAffinity="${applicationId}"
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
@@ -26,6 +26,22 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter> 
         </activity>
+        <!-- lys:// 深链接：默认禁用，由设置页开关通过 activity-alias 动态启用/禁用
+             （setComponentEnabledSetting），未启用时系统不会把 lys:// 分配给本应用。
+             注意：activity-alias 上的 launchMode/taskAffinity 会被平台忽略（继承 target），
+             热启动复用由 MainActivity 的 singleTop + taskAffinity 保证 -->
+        <activity-alias
+            android:name=".DeepLinkAlias"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="lys"/>
+            </intent-filter>
+        </activity-alias>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
@@ -43,6 +59,12 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+        <!-- 下载前台服务（flutter_local_notifications 插件 Manifest 未声明该组件，需 App 侧声明） -->
+        <service
+            android:name="com.dexterous.flutterlocalnotifications.ForegroundService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="dataSync" />
         <!-- 耳机按钮 -->
         <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver"
             android:exported="true" tools:ignore="Instantiatable">

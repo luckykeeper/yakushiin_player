@@ -47,6 +47,23 @@
 		<true/>
 		<key>UIStatusBarHidden</key>
 		<false/>
+		<!-- 关闭 Flutter 默认深链接路由解析：lys:// 仅用于打开应用，链接内容不参与导航 -->
+		<key>FlutterDeepLinkingEnabled</key>
+		<false/>
+		<!-- lys:// 深链接（iOS 的 URL scheme 只能静态注册，系统不支持运行时注销） -->
+		<key>CFBundleURLTypes</key>
+		<array>
+			<dict>
+				<key>CFBundleTypeRole</key>
+				<string>Editor</string>
+				<key>CFBundleURLName</key>
+				<string>luckykeeper.site.yakushiinPlayer</string>
+				<key>CFBundleURLSchemes</key>
+				<array>
+					<string>lys</string>
+				</array>
+			</dict>
+		</array>
 		<!-- 后台音频 / 后台处理 -->
 		<key>UIBackgroundModes</key>
 		<array>

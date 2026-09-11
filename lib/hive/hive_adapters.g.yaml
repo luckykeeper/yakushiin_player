@@ -5,7 +5,7 @@ nextTypeId: 3
 types:
   GatewaySetting:
     typeId: 0
-    nextIndex: 6
+    nextIndex: 8
     fields:
       id:
         index: 0
@@ -19,6 +19,10 @@ types:
         index: 4
       anime4kMode:
         index: 5
+      audioChannel:
+        index: 6
+      deepLinkEnabled:
+        index: 7
   NoaPlayerV2PlayList:
     typeId: 1
     nextIndex: 3

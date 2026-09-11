@@ -23,13 +23,15 @@ class GatewaySettingAdapter extends TypeAdapter<GatewaySetting> {
       weatherApiToken: fields[3] as String,
       tvMode: fields[4] == null ? false : fields[4] as bool,
       anime4kMode: fields[5] == null ? "off" : fields[5] as String,
+      audioChannel: fields[6] == null ? "music" : fields[6] as String,
+      deepLinkEnabled: fields[7] == null ? false : fields[7] as bool,
     );
   }
 
   @override
   void write(BinaryWriter writer, GatewaySetting obj) {
     writer
-      ..writeByte(6)
+      ..writeByte(8)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -41,7 +43,11 @@ class GatewaySettingAdapter extends TypeAdapter<GatewaySetting> {
       ..writeByte(4)
       ..write(obj.tvMode)
       ..writeByte(5)
-      ..write(obj.anime4kMode);
+      ..write(obj.anime4kMode)
+      ..writeByte(6)
+      ..write(obj.audioChannel)
+      ..writeByte(7)
+      ..write(obj.deepLinkEnabled);
   }
 
   @override

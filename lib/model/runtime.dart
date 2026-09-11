@@ -55,7 +55,7 @@ class YakushiinRuntimeEnvironment {
         isDesktopPlatform
             ? Directory.current
             : Platform.isAndroid
-            ? externalStorageDirectory!
+            ? (externalStorageDirectory ?? appDocumentsDirectory)
             : appDocumentsDirectory;
 
     musicDir = Directory("${mainDirectory.path}${Platform.pathSeparator}music");

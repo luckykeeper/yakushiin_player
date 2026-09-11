@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:bot_toast/bot_toast.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -326,46 +327,159 @@ class YakushiinBackgroundDownloader {
     return false;
   }
 
-  /// 单次下载尝试，失败抛异常交由重试逻辑处理
+  /// 单次下载尝试（支持断点续传 + md5 校验），失败抛异常交由重试逻辑处理
+  ///
+  /// 流程：下载到 cacheDir 的 `.part` 临时文件（重试时可按 Range 续传），
+  /// 完成后校验 md5，通过后复制到 musicDir；校验失败删除临时文件从零重下。
   Future<void> _downloadOnce(String url, String md5, String name) async {
-    yakushiinLogger.i("下载文件:$url<=>>$md5 开始");
-    final yakushiinRequestClient = Dio();
+    final sep = Platform.pathSeparator;
     if (!await yakushiinRuntimeEnvironment.cacheDir.exists()) {
       await yakushiinRuntimeEnvironment.cacheDir.create(recursive: true);
     }
+    // 临时文件带 .part 后缀，避免与正式文件混淆；重试时保留用于续传
     final downloadCacheFile = File(
-      "${yakushiinRuntimeEnvironment.cacheDir.path}${Platform.pathSeparator}$md5",
+      "${yakushiinRuntimeEnvironment.cacheDir.path}$sep$md5.part",
     );
-    yakushiinLogger.i("目标位置:${downloadCacheFile.path}");
+    var existingLength = 0;
     if (await downloadCacheFile.exists()) {
-      yakushiinLogger.i("删除缓存文件夹内的未完成缓存文件:${downloadCacheFile.path}");
-      await downloadCacheFile.delete();
+      existingLength = await downloadCacheFile.length();
     }
-    await yakushiinRequestClient.download(
-      url,
-      downloadCacheFile.path,
-      queryParameters: yakushininPlayerUserAgentMap,
-      onReceiveProgress: (int received, int total) {
-        if (total <= 0) return;
-        _updateState(
-          progressNotifier.value.copyWith(
-            downloadProgress: received / total,
-          ),
-        );
-        _updateNotificationProgress(
-          "YakushiinPlayer 下载中",
-          progressNotifier.value.nowHandlingName,
-        );
-      },
+    yakushiinLogger.i("下载文件:$url<=>>$md5 开始（本地已缓存 $existingLength 字节）");
+
+    // 上次已完整下载但尚未搬运（如复制阶段失败）：校验通过直接搬运，避免重复下载
+    if (existingLength > 0 && await _fileMd5(downloadCacheFile) == md5) {
+      await _moveToMusicDir(downloadCacheFile, md5, sep);
+      yakushiinLogger.i("下载文件:$url<=>>$md5 命中完整缓存，已直接搬运");
+      return;
+    }
+
+    // 超时说明：
+    // - connectTimeout 仅约束建连（DNS/TLS 握手），与文件大小、下载耗时无关；
+    // - receiveTimeout 是"两次收到数据块之间的最大间隔"（收到数据即重置计时），
+    //   不是下载总时长，几百 MB 的视频只要持续有数据就不会触发；
+    //   这里放宽到 5 分钟，容忍服务端首字节延迟/CDN 回源/网络短暂停顿，
+    //   避免中途超时后从零重试大文件。
+    final yakushiinRequestClient = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 30),
+        receiveTimeout: const Duration(minutes: 5),
+      ),
     );
+
+    final Response<ResponseBody> response;
+    try {
+      response = await yakushiinRequestClient.get<ResponseBody>(
+        url,
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: {
+            // UA 必须放请求头，放到 queryParameters 会被拼进 URL 导致签名失效/403
+            ...yakushininPlayerUserAgentMap,
+            // 有已下载内容时请求断点续传
+            if (existingLength > 0) "range": "bytes=$existingLength-",
+          },
+          validateStatus: (status) =>
+              status != null && status >= 200 && status < 300,
+        ),
+      );
+    } on DioException catch (e) {
+      // 416：本地缓存已达到/超过服务端文件长度，删除缓存后由重试逻辑从零重下
+      if (e.response?.statusCode == 416) {
+        yakushiinLogger.w("断点续传请求被拒（416），删除本地缓存后重试");
+        await downloadCacheFile.delete();
+      }
+      rethrow;
+    }
+
+    final statusCode = response.statusCode ?? 200;
+    // 206 = 服务器支持续传，追加写入；200 = 从头覆盖写入
+    final append = statusCode == 206 && existingLength > 0;
+    if (!append) {
+      existingLength = 0;
+    }
+    final contentLengthHeader = response.headers.value(
+      Headers.contentLengthHeader,
+    );
+    final remoteLength = contentLengthHeader == null
+        ? -1
+        : int.tryParse(contentLengthHeader) ?? -1;
+    final totalLength = remoteLength >= 0
+        ? remoteLength + existingLength
+        : -1;
+
+    var receivedLength = existingLength;
+    final sink = downloadCacheFile.openWrite(
+      mode: append ? FileMode.append : FileMode.write,
+    );
+    try {
+      await for (final chunk in response.data!.stream) {
+        sink.add(chunk);
+        receivedLength += chunk.length;
+        if (totalLength > 0) {
+          _updateState(
+            progressNotifier.value.copyWith(
+              downloadProgress: receivedLength / totalLength,
+            ),
+          );
+          _updateNotificationProgress(
+            "YakushiinPlayer 下载中",
+            progressNotifier.value.nowHandlingName,
+          );
+        }
+      }
+    } finally {
+      await sink.flush();
+      await sink.close();
+    }
+
+    // md5 校验（文件名即期望 md5），失败删除临时文件由重试逻辑从零重下
+    final actualMd5 = await _fileMd5(downloadCacheFile);
+    if (actualMd5 != md5) {
+      final size = await downloadCacheFile.length();
+      await downloadCacheFile.delete();
+      throw Exception(
+        "MD5 校验失败（期望 $md5，实际 $actualMd5，大小 $size 字节）",
+      );
+    }
+    await _moveToMusicDir(downloadCacheFile, md5, sep);
+    yakushiinLogger.i(
+      "下载文件:$url<=>>$md5 完成（$receivedLength 字节，md5 校验通过）",
+    );
+  }
+
+  /// 流式计算文件 md5，避免大文件一次性读入内存
+  Future<String> _fileMd5(File file) async {
+    final output = _DigestSink();
+    final input = crypto.md5.startChunkedConversion(output);
+    await for (final chunk in file.openRead()) {
+      input.add(chunk);
+    }
+    input.close();
+    final digest = output.digest;
+    if (digest == null) {
+      throw Exception("计算文件 MD5 失败:${file.path}");
+    }
+    return digest.toString();
+  }
+
+  /// 校验完成后从缓存目录搬运到音乐目录（缓存目录与外部存储可能不同分区，用复制）
+  Future<void> _moveToMusicDir(File cacheFile, String md5, String sep) async {
     if (!await yakushiinRuntimeEnvironment.musicDir.exists()) {
       await yakushiinRuntimeEnvironment.musicDir.create(recursive: true);
     }
-    await downloadCacheFile.copy(
-      "${yakushiinRuntimeEnvironment.musicDir.path}${Platform.pathSeparator}$md5",
+    await cacheFile.copy(
+      "${yakushiinRuntimeEnvironment.musicDir.path}$sep$md5",
     );
-    await downloadCacheFile.delete();
-    yakushiinLogger.i("下载文件:$url<=>>$md5 完成");
+    await cacheFile.delete();
+  }
+
+  /// 文件存在且非空才视为可用（0 字节文件视为未下载，重新拉取）
+  Future<bool> _isUsableFile(File file) async {
+    try {
+      return await file.exists() && await file.length() > 0;
+    } catch (e) {
+      return false;
+    }
   }
 
   /// 主流程：拉取歌单 -> 落库 -> 后台逐个下载（自动重试） -> 清理
@@ -491,7 +605,7 @@ class YakushiinBackgroundDownloader {
           var thisMusicVideoFile = File(
             "${yakushiinRuntimeEnvironment.musicDir.path}${Platform.pathSeparator}${music.videoMd5}",
           );
-          if (!await thisMusicVideoFile.exists()) {
+          if (!await _isUsableFile(thisMusicVideoFile)) {
             _updateState(
               progressNotifier.value.copyWith(
                 nowHandlingName: "【音乐】：=> ${music.videoName}",
@@ -543,7 +657,7 @@ class YakushiinBackgroundDownloader {
             var thisMusicSubTitleFile = File(
               "${yakushiinRuntimeEnvironment.musicDir.path}${Platform.pathSeparator}${music.subTitleMd5}",
             );
-            if (!await thisMusicSubTitleFile.exists()) {
+            if (!await _isUsableFile(thisMusicSubTitleFile)) {
               _updateState(
                 progressNotifier.value.copyWith(
                   nowHandlingName:
@@ -611,27 +725,30 @@ class YakushiinBackgroundDownloader {
       var matchSubTitleMd5Count = 0;
       var matchDeleteCount = 0;
       final freshForCleanup = _latestV2Msg ?? v2Msg;
+      // 网关仍然引用的文件名集合（跳过空 md5，字幕字段允许为空）
+      final validVideoNames = <String>{};
+      final validSubTitleNames = <String>{};
+      for (var playList in freshForCleanup.playList ?? []) {
+        for (var music in playList.musicList ?? []) {
+          final videoMd5 = music.videoMd5;
+          if (videoMd5 != null && videoMd5.isNotEmpty) {
+            validVideoNames.add(videoMd5);
+          }
+          final subTitleMd5 = music.subTitleMd5;
+          if (subTitleMd5 != null && subTitleMd5.isNotEmpty) {
+            validSubTitleNames.add(subTitleMd5);
+          }
+        }
+      }
       var files = yakushiinRuntimeEnvironment.musicDir.listSync();
       for (var file in files) {
         if (file is File && await file.exists()) {
-          var md5Matched = false;
-          for (var playList in freshForCleanup.playList!) {
-            for (var i = 0; i < playList.musicList!.length; i++) {
-              if (file.path ==
-                  "${yakushiinRuntimeEnvironment.musicDir.path}${Platform.pathSeparator}${playList.musicList![i].videoMd5!}") {
-                matchMusicMd5Count++;
-                md5Matched = true;
-                break;
-              }
-              if (file.path ==
-                  "${yakushiinRuntimeEnvironment.musicDir.path}${Platform.pathSeparator}${playList.musicList![i].subTitleMd5!}") {
-                matchSubTitleMd5Count++;
-                md5Matched = true;
-                break;
-              }
-            }
-          }
-          if (!md5Matched) {
+          final fileName = file.path.split(Platform.pathSeparator).last;
+          if (validVideoNames.contains(fileName)) {
+            matchMusicMd5Count++;
+          } else if (validSubTitleNames.contains(fileName)) {
+            matchSubTitleMd5Count++;
+          } else {
             yakushiinLogger.w("删除游离索引文件:${file.path}");
             matchDeleteCount++;
             await file.delete();
@@ -691,4 +808,17 @@ class YakushiinBackgroundDownloader {
       yakushiinLogger.i("同步任务结束 ok:$ok $failMessage");
     }
   }
+}
+
+/// 收集 chunked md5 转换结果的简单 Sink
+class _DigestSink implements Sink<crypto.Digest> {
+  crypto.Digest? digest;
+
+  @override
+  void add(crypto.Digest data) {
+    digest = data;
+  }
+
+  @override
+  void close() {}
 }

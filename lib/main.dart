@@ -4,6 +4,8 @@
 // @Email         : luckykeeper@luckykeeper.site
 // @Project       : yakushiin_player
 
+import 'dart:async';
+
 import 'package:adaptive_theme/adaptive_theme.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
@@ -17,7 +19,9 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:yakushiin_player/model/runtime.dart';
+import 'package:yakushiin_player/model/yakushiin_audio_session.dart';
 import 'package:yakushiin_player/model/yakushiin_background_player.dart';
+import 'package:yakushiin_player/model/yakushiin_deeplink.dart';
 import 'package:yakushiin_player/model/yakushiin_logger.dart';
 import 'package:yakushiin_player/page/settings_page.dart';
 import 'package:yakushiin_player/page/sync_page.dart';
@@ -30,9 +34,21 @@ void main() async {
   FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
   await yakushiinRuntimeEnvironment.init();
 
-  // 配置音频会话（必须在 MediaKit 初始化之前）
+  // 配置音频会话（必须在 MediaKit 初始化之前），按配置的声音通道应用；
+  // 失败时回退音乐通道，避免移动端因音频会话配置异常卡在启动阶段
   final session = await AudioSession.instance;
-  await session.configure(AudioSessionConfiguration.music());
+  try {
+    await session.configure(
+      buildAudioSessionConfiguration(currentAudioChannel),
+    );
+  } catch (e) {
+    yakushiinLogger.e("应用声音通道配置失败，回退音乐通道：$e");
+    try {
+      await session.configure(const AudioSessionConfiguration.music());
+    } catch (e2) {
+      yakushiinLogger.e("配置音乐通道音频会话失败：$e2");
+    }
+  }
   //  // 配置 AudioSession
   //   final session = await AudioSession.instance;
   //   await session.configure(AudioSessionConfiguration(
@@ -68,6 +84,8 @@ void main() async {
     });
   }
   await yakushiinLoggerInstance.loggerInit();
+  // 同步 Android 深链接注册状态（iOS 由 Info.plist 静态注册）
+  await syncDeepLinkRegistration();
   // if (yakushiinRuntimeEnvironment.isAndroidPlatform) {
   //   await FlutterBackground.hasPermissions;
   // final androidConfig = FlutterBackgroundAndroidConfig(
@@ -100,6 +118,15 @@ void main() async {
       // androidNotificationIcon: 'mipmap/ic_launcher',
     ),
   );
+
+  // 导航声音通道下随播放状态申请/释放音频焦点（音乐通道与 iOS 保持原有行为）
+  yakushiinBackgroundPlayerHandler.playbackState.listen((state) {
+    final playing =
+        state.playing &&
+        state.processingState != AudioProcessingState.idle &&
+        state.processingState != AudioProcessingState.completed;
+    unawaited(syncAudioSessionFocusWithPlayback(playing));
+  });
 
   // 电池优化
   if (yakushiinRuntimeEnvironment.isAndroidPlatform) {

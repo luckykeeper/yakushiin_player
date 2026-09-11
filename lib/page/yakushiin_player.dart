@@ -26,8 +26,10 @@ import 'package:window_manager/window_manager.dart';
 import 'package:yakushiin_player/model/gateway_associate/noa_player_v2_playlist.dart';
 import 'package:yakushiin_player/model/runtime.dart';
 import 'package:yakushiin_player/model/version.dart';
+import 'package:yakushiin_player/model/yakushiin_audio_session.dart';
 import 'package:yakushiin_player/model/yakushiin_background_player.dart';
-import 'package:yakushiin_player/model/yakushiin_logger.dart';import 'package:yakushiin_player/model/yakushiin_windows_feature_window_pin_top.dart';
+import 'package:yakushiin_player/model/yakushiin_logger.dart';
+import 'package:yakushiin_player/model/yakushiin_windows_feature_window_pin_top.dart';
 import 'package:yakushiin_player/theme/font.dart';
 import 'package:yakushiin_player/yakushiin_widgets/clock.dart';
 import 'package:yakushiin_player/yakushiin_widgets/weather_icon.dart';
@@ -78,6 +80,8 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   // 计步器
   late Stream<StepCount> _stepCountStream;
   late Stream<PedestrianStatus> _pedestrianStatusStream;
+  StreamSubscription<StepCount>? _stepCountSubscription;
+  StreamSubscription<PedestrianStatus>? _pedestrianStatusSubscription;
   String pedometerStatus = "unknown";
   int pedometerStep = 0;
   DateTime pedometerTimeStampStepChanged = DateTime.now();
@@ -87,14 +91,21 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   final logAreaScrollController = ScrollController();
 
   void initPedometerPlatformState() {
+    // 桌面端没有计步传感器插件，跳过订阅避免 MissingPlugin 噪音
+    if (yakushiinRuntimeEnvironment.isDesktopPlatform) {
+      return;
+    }
     _pedestrianStatusStream = Pedometer.pedestrianStatusStream;
     _stepCountStream = Pedometer.stepCountStream;
 
-    _stepCountStream.listen(onStepCount).onError(onStepCountError);
-
-    _pedestrianStatusStream
-        .listen(onPedestrianStatusChanged)
-        .onError(onPedestrianStatusError);
+    _stepCountSubscription = _stepCountStream.listen(
+      onStepCount,
+      onError: onStepCountError,
+    );
+    _pedestrianStatusSubscription = _pedestrianStatusStream.listen(
+      onPedestrianStatusChanged,
+      onError: onPedestrianStatusError,
+    );
   }
 
   void onStepCount(StepCount event) {
@@ -118,7 +129,11 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   MediaItem _currentMediaItem() {
     final playlist = ref.read(currentPlayList);
     final index = ref.read(nowPlayingIndexProvider);
-    final music = playlist.musicList![index];
+    final musicList = playlist.musicList;
+    if (musicList == null || index < 0 || index >= musicList.length) {
+      return MediaItem(id: '', title: '未知');
+    }
+    final music = musicList[index];
     return MediaItem(
       id: music.videoUrl ?? '',
       title: music.videoName ?? '未知',
@@ -130,6 +145,8 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   Timer? getLocationAndWeatherTimer;
   // 通知栏推送
   Timer? updateNotificationBarTimer;
+  // 已推送到通知栏的曲目标识，仅变化时更新 MediaItem，避免每秒重建通知
+  String _lastNotificationMediaId = "";
   late LocationSettings locationSettings;
 
   Position? currentPosition;
@@ -644,33 +661,53 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
     };
     handler.onNext = () => playSkipToNext();
     handler.onPrevious = () => yakushiinPlayer.previous();
+    handler.onSeek = (position) async {
+      yakushiinLogger.i("AudioServcies => seek:$position");
+      await yakushiinPlayer.seek(position);
+    };
+    handler.onStop = () async {
+      yakushiinLogger.i("AudioServcies => stop!");
+      try {
+        await yakushiinPlayer.stop();
+      } catch (e) {
+        yakushiinLogger.e("停止播放失败:$e");
+      }
+      handler.updatePlaybackState(
+        playing: false,
+        processingState: AudioProcessingState.idle,
+      );
+    };
 
     updateNotificationBarTimer = Timer.periodic(const Duration(seconds: 1), (
       timer,
     ) {
       if (!mounted) return;
-      handler.updatePlaybackState(
-        playing: yakushiinPlayer.state.playing,
-        position: yakushiinPlayer.state.position,
-        bufferedPosition: nowBufferedDuration,
-        newItem: MediaItem(
-          id:
-              ref
-                  .read(currentPlayList)
-                  .musicList![ref.read(nowPlayingIndexProvider)]
-                  .videoUrl ??
-              '',
-          title:
-              ref
-                  .read(currentPlayList)
-                  .musicList![ref.read(nowPlayingIndexProvider)]
-                  .videoName ??
-              '未知',
-          artist:
-              "YakushiinPlayer By Luckykeeper => ${(nowPlayingDurationCurrent.inSeconds / 60).floor().toString().padLeft(2, '0')}:${(nowPlayingDurationCurrent.inSeconds % 60).floor().toString().padLeft(2, '0')}/${(nowPlayingDurationTotal.inSeconds / 60).floor().toString().padLeft(2, '0')}:${(nowPlayingDurationTotal.inSeconds % 60).floor().toString().padLeft(2, '0')}",
-          duration: yakushiinPlayer.state.duration,
-        ),
-      );
+      // 媒体信息（标题/时长）只在曲目变化时推送，播放进度每秒单独更新，
+      // 避免每秒重建 MediaItem 触发通知栏反复重建
+      final musicList = ref.read(currentPlayList).musicList;
+      final nowIndex = ref.read(nowPlayingIndexProvider);
+      final currentMusic =
+          (musicList != null &&
+              nowIndex >= 0 &&
+              nowIndex < musicList.length)
+          ? musicList[nowIndex]
+          : null;
+      final mediaId = currentMusic?.videoUrl ?? '';
+      if (mediaId != _lastNotificationMediaId) {
+        _lastNotificationMediaId = mediaId;
+        handler.updatePlaybackState(
+          playing: yakushiinPlayer.state.playing,
+          position: yakushiinPlayer.state.position,
+          bufferedPosition: nowBufferedDuration,
+          newItem: _currentMediaItem(),
+        );
+      } else {
+        handler.updatePlaybackState(
+          playing: yakushiinPlayer.state.playing,
+          position: yakushiinPlayer.state.position,
+          bufferedPosition: nowBufferedDuration,
+        );
+      }
     });
 
     Timer(Duration(milliseconds: 100), () async {
@@ -1018,7 +1055,7 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
     final audioStream = await FlutterVolumeController.getAndroidAudioStream();
     if (audioStream != null) {
       setState(() {
-        _audioStream = _audioStream;
+        _audioStream = audioStream;
       });
     }
   }
@@ -1081,6 +1118,21 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
     updateNotificationBarTimer?.cancel();
     checkPlayListEndTimer?.cancel();
     checkPlayingMusicEndTimer?.cancel();
+    _stepCountSubscription?.cancel();
+    _pedestrianStatusSubscription?.cancel();
+    // 解除 audio_service 回调并推送停止状态：
+    // 避免页面销毁后通知栏/耳机按钮调用已释放的 Player，也避免通知栏幽灵常驻
+    final handler = yakushiinBackgroundPlayerHandler;
+    handler.onPlay = null;
+    handler.onPause = null;
+    handler.onNext = null;
+    handler.onPrevious = null;
+    handler.onSeek = null;
+    handler.onStop = null;
+    handler.updatePlaybackState(
+      playing: false,
+      processingState: AudioProcessingState.idle,
+    );
     if (yakushiinRuntimeEnvironment.isDesktopPlatform) {
       windowManager.setTitle("YakuShiinPlayer By Luckykeeper");
     }
@@ -2271,6 +2323,11 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
               ExcludeSemantics(
                 child: Column(
                   children: [
+                    if (!yakushiinRuntimeEnvironment.isDesktopPlatform)
+                      Text(
+                        "声音通道: ${currentAudioChannel == audioChannelNavigation ? "导航" : "音乐"} ($currentAudioChannel)",
+                        style: styleFontSimkaiBoldLarge,
+                      ),
                     if (Platform.isAndroid)
                       Text(
                         'Audio Stream: $_audioStream',

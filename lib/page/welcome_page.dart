@@ -226,9 +226,10 @@ class _WelcomePageState extends ConsumerState<WelcomePage>
                                           onPressed: () async {
                                             for (var music
                                                 in thisList.musicList!) {
-                                              music.videoMd5 = music.videoUrl!;
+                                              music.videoMd5 =
+                                                  music.videoUrl ?? "";
                                               music.subTitleMd5 =
-                                                  music.subTitleUrl!;
+                                                  music.subTitleUrl ?? "";
                                             }
                                             ref.read(currentPlayList).id =
                                                 thisList.id;

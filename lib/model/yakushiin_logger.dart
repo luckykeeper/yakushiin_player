@@ -163,7 +163,9 @@ class YakushiinLogger extends LogOutput {
           );
         }
       } catch (e) {
-        yakushiinLogger.e("写入日志到本地失败:$e");
+        // 禁止在 output 内再次走 logger：磁盘满/权限异常时会无限递归放大
+        enabledWriteLocal = false;
+        stderr.writeln("写入日志到本地失败，已停止文件日志输出:$e");
       }
     }
   }

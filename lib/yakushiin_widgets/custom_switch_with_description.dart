@@ -53,8 +53,8 @@ class CustomSwitchWithDescription extends StatelessWidget {
               // 左侧“关”
               GestureDetector(
                 onTap: () {
-                  if (!value && onChanged != null) {
-                    onChanged!(true);
+                  if (value && onChanged != null) {
+                    onChanged!(false);
                   }
                 },
                 child: Text(
@@ -74,8 +74,8 @@ class CustomSwitchWithDescription extends StatelessWidget {
               // 右侧“开”
               GestureDetector(
                 onTap: () {
-                  if (value && onChanged != null) {
-                    onChanged!(false);
+                  if (!value && onChanged != null) {
+                    onChanged!(true);
                   }
                 },
                 child: Text(

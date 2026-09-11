@@ -16,6 +16,12 @@ class GatewaySetting extends HiveObject {
   /// Anime4K 超分模式：off / A_HQ / B_HQ / C_HQ / A_Fast / B_Fast / C_Fast
   String anime4kMode;
 
+  /// 移动端声音通道：music（音乐，默认）/ navigation（导航）
+  String audioChannel;
+
+  /// Android：是否在系统注册 lys:// 深链接（activity-alias 动态启停）
+  bool deepLinkEnabled;
+
   GatewaySetting({
     this.id = 0,
     required this.gatewayAddress,
@@ -23,6 +29,8 @@ class GatewaySetting extends HiveObject {
     required this.weatherApiToken,
     this.tvMode = false,
     this.anime4kMode = "off",
+    this.audioChannel = "music",
+    this.deepLinkEnabled = false,
   });
 
   Map<String, dynamic> toJson() {

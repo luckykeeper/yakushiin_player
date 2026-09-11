@@ -37,6 +37,7 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
   // updateInfo 并发保护：避免并发调用共享计数器叠加导致计数异常
   bool _updatingInfo = false;
   bool _infoUpdatePending = false;
+  Timer? _initialUpdateTimer;
 
   // 全局后台下载器：离开本页面后下载依旧继续
   final YakushiinBackgroundDownloader yakushiinBackgroundDownloader =
@@ -79,6 +80,7 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
                 }
               }
             }
+            if (!mounted) return;
             setState(() {
               localMusicCount = totalMusic;
               localMusicCacheCount = cachedMusic;
@@ -89,6 +91,7 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
             yakushiinLogger.e("updateInfo 拉取数据库歌单信息失败！异常信息：$e");
           }
         } else {
+          if (!mounted) return;
           setState(() {
             localMusicCount = 0;
             localMusicCacheCount = 0;
@@ -100,6 +103,7 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
             await getTotalSizeOfFilesInDir(yakushiinRuntimeEnvironment.musicDir) /
             1024 /
             1024;
+        if (!mounted) return;
         setState(() {
           localCacheSize = "$localCacheSizeDouble";
         });
@@ -111,6 +115,7 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
 
   /// 下载器状态变化回调：驱动 UI 刷新 & 文件完成计数刷新缓存统计
   void _onDownloaderChanged() {
+    if (!mounted) return;
     final state = yakushiinBackgroundDownloader.progressNotifier.value;
     if (state.doneCount != lastDoneCount) {
       lastDoneCount = state.doneCount;
@@ -151,13 +156,14 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
       _onDownloaderChanged,
     );
 
-    Timer(Duration(milliseconds: 500), () async {
+    _initialUpdateTimer = Timer(Duration(milliseconds: 500), () async {
       await updateInfo();
     });
   }
 
   @override
   void dispose() {
+    _initialUpdateTimer?.cancel();
     yakushiinBackgroundDownloader.progressNotifier.removeListener(
       _onDownloaderChanged,
     );

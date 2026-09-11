@@ -62,7 +62,14 @@ class NoaPlayerV2Msg {
       return this;
     }
     try {
-      final yakushiinRequestClient = Dio();
+      // 设置超时：connectTimeout 约束建连；receiveTimeout 为数据块间隔上限
+      // （歌单 JSON 可能较大，弱网下放宽到 60 秒，不影响总耗时）
+      final yakushiinRequestClient = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 30),
+          receiveTimeout: const Duration(seconds: 60),
+        ),
+      );
       var response = await yakushiinRequestClient.post<String>(
         gatewayInfo.gatewayAddress,
         data: gatewayInfo.toJson(),

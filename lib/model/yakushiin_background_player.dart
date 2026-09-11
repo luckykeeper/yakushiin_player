@@ -75,6 +75,7 @@ class MediaKitAudioHandler extends BaseAudioHandler {
     Duration? position,
     Duration? bufferedPosition,
     MediaItem? newItem,
+    AudioProcessingState? processingState,
   }) {
     if (newItem != null) {
       mediaItem.add(newItem);
@@ -92,9 +93,16 @@ class MediaKitAudioHandler extends BaseAudioHandler {
       playbackState.value.copyWith(
         controls: controls,
         playing: isPlaying,
+        // 播放中必须为 ready：audio_service 对 idle 会按 STATE_NONE 上报，
+        // 锁屏/车机状态异常，且导航声音通道的音频焦点同步依赖该状态判断
+        processingState:
+            processingState ??
+            (isPlaying
+                ? AudioProcessingState.ready
+                : playbackState.value.processingState),
         updatePosition: position ?? playbackState.value.updatePosition,
         bufferedPosition:
-            bufferedPosition ?? playbackState.value.bufferedPosition, // 传入缓冲
+            bufferedPosition ?? playbackState.value.bufferedPosition,
         speed: 1.0,
         androidCompactActionIndices: const [0, 1, 2],
       ),
@@ -107,16 +115,21 @@ class MediaKitAudioHandler extends BaseAudioHandler {
 
   Future<void> _setupAudioSessionInterruptions() async {
     final session = await AudioSession.instance;
+    // 记录中断前的播放状态，避免用户主动暂停后被中断结束回调强制续播
+    var wasPlayingBeforeInterruption = false;
     session.interruptionEventStream.listen((event) {
       if (event.begin) {
         // 中断开始
+        wasPlayingBeforeInterruption = playbackState.value.playing;
         switch (event.type) {
           case AudioInterruptionType.duck:
-            // 系统会自动降低音量，无需处理
+            // 系统给出的压低音量通知，不主动降低播放音量
+            // （导航通道下保持与导航同音量输出；导航焦点申请见
+            // yakushiin_audio_session.dart 的 syncAudioSessionFocusWithPlayback）
             break;
           case AudioInterruptionType.pause:
           case AudioInterruptionType.unknown:
-            // 需要暂停播放
+            // 需要暂停播放（来电等场景保持暂停行为）
             onPause?.call();
             break;
         }
@@ -128,10 +141,13 @@ class MediaKitAudioHandler extends BaseAudioHandler {
             break;
           case AudioInterruptionType.pause:
           case AudioInterruptionType.unknown:
-            // 恢复播放
-            onPlay?.call();
+            // 仅当中断前处于播放状态时才恢复播放
+            if (wasPlayingBeforeInterruption) {
+              onPlay?.call();
+            }
             break;
         }
+        wasPlayingBeforeInterruption = false;
       }
     });
 

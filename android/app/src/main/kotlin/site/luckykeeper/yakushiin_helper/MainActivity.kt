@@ -1,5 +1,63 @@
 package site.luckykeeper.yakushiin_player
 
-import com.ryanheise.audioservice.AudioServiceActivity;
+import android.content.ComponentName
+import android.content.pm.PackageManager
+import com.ryanheise.audioservice.AudioServiceActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
-class MainActivity: AudioServiceActivity ()
+class MainActivity : AudioServiceActivity() {
+    companion object {
+        private const val DEEP_LINK_CHANNEL =
+            "site.luckykeeper.yakushiin_player/deeplink"
+        private const val DEEP_LINK_ALIAS =
+            "site.luckykeeper.yakushiin_player.DeepLinkAlias"
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            DEEP_LINK_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                // 动态启用/禁用 lys:// activity-alias（不重启进程）
+                "setDeepLinkEnabled" -> {
+                    val enabled = call.arguments as? Boolean ?: false
+                    setDeepLinkEnabled(enabled)
+                    result.success(null)
+                }
+                "isDeepLinkEnabled" -> result.success(isDeepLinkEnabled())
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    /**
+     * 关闭 Flutter 默认深链接路由解析：
+     * lys:// 仅用于把应用带回前台（未打开进首页，已运行保持当前页面），
+     * 链接内容不参与路由，避免冷启动直达子页面或热启动重复压入首页。
+     */
+    override fun shouldHandleDeeplinking(): Boolean = false
+
+    private fun setDeepLinkEnabled(enabled: Boolean) {
+        val newState = if (enabled) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        }
+        packageManager.setComponentEnabledSetting(
+            ComponentName(packageName, DEEP_LINK_ALIAS),
+            newState,
+            PackageManager.DONT_KILL_APP
+        )
+    }
+
+    private fun isDeepLinkEnabled(): Boolean {
+        val state = packageManager.getComponentEnabledSetting(
+            ComponentName(packageName, DEEP_LINK_ALIAS)
+        )
+        // AndroidManifest 中默认为 disabled，DEFAULT 视为未启用
+        return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    }
+}
