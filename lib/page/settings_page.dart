@@ -49,12 +49,19 @@ class _SettingsPageState extends State<SettingsPage> {
     audioChannelNavigation: "导航",
   };
 
-  /// 兼容旧版取值（A_HQ/B_HQ/C_HQ → HQ，*_Fast → Fast）
+  /// 兼容旧版取值（A_HQ/B_HQ/C_HQ → HQ，*_Fast → Fast），未知值按关闭处理
+  /// （与播放页 _parseAnime4kQuality 的解析保持一致）
   String _coerceAnime4kMode(String raw) {
-    if (raw == "off") {
+    if (raw == "off" || raw.isEmpty) {
       return "off";
     }
-    return raw.endsWith("Fast") ? "Fast" : "HQ";
+    if (raw == "Fast" || raw.endsWith("_Fast")) {
+      return "Fast";
+    }
+    if (raw == "HQ" || raw.endsWith("_HQ")) {
+      return "HQ";
+    }
+    return "off";
   }
 
   @override
@@ -238,7 +245,7 @@ class _SettingsPageState extends State<SettingsPage> {
                             children: [
                               Text("Anime4K 超分模式", style: styleFontSimkai),
                               Text(
-                                "对低分辨率动画上采样（Anime4K v4）。A/B/C 模式根据视频分辨率自动选择（≥1080p→A、720p→B、480p 及以下→C）。仅对动画风格视频有效，实拍等视频可能产生伪影。修改后重新进入播放页生效。",
+                                "对低分辨率动画上采样（Anime4K v4）。A/B/C 模式根据视频分辨率自动选择（≥1080p→A、720p→B、480p 及以下→C），仅在显示尺寸超过视频分辨率时启用。仅对动画风格视频有效，实拍等视频可能产生伪影。修改后播放中自动生效。",
                                 style: styleFontSimkai,
                               ),
                               DropdownButton<String>(
@@ -353,12 +360,12 @@ class _SettingsPageState extends State<SettingsPage> {
                                     if ((_formKey.currentState as FormState)
                                         .validate()) {
                                       try {
+                                        // 使用固定 key 的原子 put 覆盖，避免 clear+add
+                                        // 窗口期内播放页读到空配置
                                         await yakushiinRuntimeEnvironment
                                             .dataEngineForGatewaySetting
-                                            .clear();
-                                        await yakushiinRuntimeEnvironment
-                                            .dataEngineForGatewaySetting
-                                            .add(
+                                            .put(
+                                              0,
                                               GatewaySetting(
                                                 gatewayAddress:
                                                     gatewayAddressController

@@ -1,7 +1,7 @@
 name: yakushiin_player
 description: "YakushiinPlayer By Luckykeeper"
 publish_to: 'none'
-version: 1.0.3+4
+version: 1.0.4+5
 
 environment:
 # dev_with: flutter 3.47.2 | vs2026

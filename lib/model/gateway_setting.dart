@@ -13,7 +13,8 @@ class GatewaySetting extends HiveObject {
   String weatherApiToken;
   bool tvMode;
 
-  /// Anime4K 超分模式：off / A_HQ / B_HQ / C_HQ / A_Fast / B_Fast / C_Fast
+  /// Anime4K 超分模式：off（关闭）/ Fast（低端 GPU）/ HQ（高质量）；
+  /// 兼容旧版取值 A_HQ/B_HQ/C_HQ 与 *_Fast（解析时归一化）
   String anime4kMode;
 
   /// 移动端声音通道：music（音乐，默认）/ navigation（导航）
