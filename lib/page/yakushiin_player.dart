@@ -308,6 +308,13 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   Timer? _anime4kViewportDebounce;
   // 切歌/分辨率变化后延迟应用的防抖（等待 mpv 完成新文件渲染管线重建）
   Timer? _anime4kSeekDebounce;
+  // 切歌/换片期间的渲染管线重建窗口：此期间不直接触碰 mpv 着色器与缩放属性，
+  // 避免在重建窗口期重载 glsl-shaders 导致 Windows 原生层崩溃（进程直接退出、无日志）
+  bool _anime4kSwitchInProgress = false;
+  // 稳定等待已轮询次数（超过上限则强制应用，避免长期不生效）
+  int _anime4kSettleAttempts = 0;
+  static const int _anime4kMaxSettleAttempts = 5;
+  static const Duration _anime4kSettleDelay = Duration(milliseconds: 1500);
 
   /// 解析设置原始值，仅接受已知取值（兼容旧版 A_HQ/B_HQ 等），其余按 off 处理
   String _parseAnime4kQuality(String raw) {
@@ -464,9 +471,11 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
     final paths = chain.map((name) => "$dir/$name").toList();
     try {
       await player.setProperty("glsl-shaders", paths.join(listSeparator));
-      // 回读校验（按文件名匹配，兼容 mpv 对路径的规范化）
+      // 回读校验（按文件名匹配，兼容 mpv 对路径的规范化与大小写差异）
       final current = await player.getProperty("glsl-shaders");
-      final missing = chain.where((name) => !current.contains(name));
+      final lowerCurrent = current.toLowerCase();
+      final missing =
+          chain.where((name) => !lowerCurrent.contains(name.toLowerCase()));
       if (current.isEmpty || missing.isNotEmpty) {
         throw Exception("mpv 未接受着色器：${missing.join(", ")}");
       }
@@ -512,12 +521,40 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   /// 等待 mpv 完成新文件的解码与渲染管线重建，避免在管线重建期间
   /// 重载着色器导致原生层崩溃
   void _scheduleAnime4kUpdateAfterVideoChange() {
+    _anime4kSwitchInProgress = true;
+    _anime4kSettleAttempts = 0;
     _anime4kSeekDebounce?.cancel();
-    _anime4kSeekDebounce = Timer(const Duration(milliseconds: 1000), () {
-      if (mounted) {
-        _updateAnime4kShaders();
-      }
-    });
+    _anime4kSeekDebounce = Timer(_anime4kSettleDelay, _onAnime4kSettled);
+  }
+
+  /// mpv 新文件的渲染管线是否已稳定：新文件视频参数已产出、且不再处于缓冲状态。
+  /// 稳定前触碰 glsl-shaders/缩放属性可能撞上 VO reconfig 窗口（原生层崩溃），
+  /// 因此必须等到稳定后才可以写入
+  bool _isAnime4kRendererReady() {
+    if (!mounted) {
+      return false;
+    }
+    return !nowBufferStatus &&
+        (nowPlayingVideoParams.w ?? 0) > 0 &&
+        (nowPlayingVideoParams.h ?? 0) > 0;
+  }
+
+  /// 切歌稳定等待到期：未稳定则继续等待，稳定后应用 Anime4K
+  void _onAnime4kSettled() {
+    if (!mounted) {
+      _anime4kSwitchInProgress = false;
+      return;
+    }
+    if (!_isAnime4kRendererReady() &&
+        _anime4kSettleAttempts < _anime4kMaxSettleAttempts) {
+      _anime4kSettleAttempts += 1;
+      _anime4kSeekDebounce?.cancel();
+      _anime4kSeekDebounce = Timer(_anime4kSettleDelay, _onAnime4kSettled);
+      return;
+    }
+    _anime4kSwitchInProgress = false;
+    _anime4kSettleAttempts = 0;
+    _updateAnime4kShaders();
   }
 
   /// 播放中轻量检测 Anime4K 设置是否变更（设置页保存后无需重进播放页）
@@ -570,6 +607,14 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   // 根据当前设置档位、视频分辨率与显示视口，应用/切换/清除 Anime4K 着色器与 mpv 缩放参数
   // [force] 用于用户主动修改设置时跳过失败退避、立即生效
   Future<void> _updateAnime4kShaders({bool force = false}) async {
+    // 渲染管线重建窗口内不直接触碰 mpv 着色器/缩放属性，直接放弃本轮：
+    // 延迟调度已由 height/videoParams 流触发（见 _scheduleAnime4kUpdateAfterVideoChange），
+    // 若在这里重新调度，会与每秒设置检测（_checkAnime4kSettingChanged）互相续期、
+    // 形成「稳定等待永不到期」的活锁；settings/_lastAnime4kRawSetting 保持未落库，
+    // 稳定后下一次检测/调度仍会应用最新设置
+    if (_anime4kSwitchInProgress) {
+      return;
+    }
     if (!force) {
       final nextRetryAt = _anime4kNextRetryAt;
       if (nextRetryAt != null && DateTime.now().isBefore(nextRetryAt)) {
@@ -607,7 +652,9 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
       _lastAnime4kRawSetting = rawAnime4kMode;
       _anime4kQuality = _parseAnime4kQuality(rawAnime4kMode);
 
-      // 使用解码器输出的原始分辨率（非旋转/宽高比修正后的显示尺寸）做超分判断
+      // 使用解码器输出的原始分辨率（非旋转/宽高比修正后的显示尺寸）做超分判断。
+      // 档位仅由视频高度决定：若新旧视频高度相同则目标链相同、无切换动作；
+      // 若高度不同，videoParams/height 必然变化并重置稳定等待，取到的即为新参数
       final videoWidth = nowPlayingVideoParams.w ?? 0;
       final videoHeight = nowPlayingVideoParams.h ?? 0;
       final (chain, statusText) = _resolveAnime4kTarget(
@@ -1052,10 +1099,7 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
           });
 
           if (yakushiinRuntimeEnvironment.isDesktopPlatform) {
-            String status = playing ? "正在播放" : "已暂停";
-            windowManager.setTitle(
-              "YakushiinPlayer By Luckykeeper - $status : $nowPlayingMusicName",
-            );
+            _updateWindowTitle();
           }
         }
       });
@@ -1072,6 +1116,11 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
         } else {
           nextPlayingMusicName =
               "${ref.watch(currentPlayList).musicList![0].videoName}";
+        }
+        // 切歌后立即刷新桌面窗口标题：连续播放切歌时 playing 流不一定触发，
+        // 不能只依赖 playing 回调更新标题
+        if (yakushiinRuntimeEnvironment.isDesktopPlatform) {
+          _updateWindowTitle();
         }
         // 加载字幕（如果有）
         // 注意：必须按「当前歌曲」判断在线/本地，不能用 musicList.first——
@@ -1394,6 +1443,18 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   //   );
   // }
 
+  // 刷新桌面窗口标题：播放/暂停切换与切歌时都会调用。
+  // 切歌必须主动刷新，因为连续播放切歌时 playing 流不一定触发
+  void _updateWindowTitle() {
+    if (!yakushiinRuntimeEnvironment.isDesktopPlatform) {
+      return;
+    }
+    final String status = nowPlayingStatus ? "正在播放" : "已暂停";
+    windowManager.setTitle(
+      "YakushiinPlayer By Luckykeeper - $status : $nowPlayingMusicName",
+    );
+  }
+
   @override
   void dispose() {
     WakelockPlus.disable();
@@ -1410,6 +1471,8 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
     checkPlayingMusicEndTimer?.cancel();
     _anime4kViewportDebounce?.cancel();
     _anime4kSeekDebounce?.cancel();
+    _anime4kSwitchInProgress = false;
+    _anime4kSettleAttempts = 0;
     _stepCountSubscription?.cancel();
     _pedestrianStatusSubscription?.cancel();
     // 解除 audio_service 回调并推送停止状态：
