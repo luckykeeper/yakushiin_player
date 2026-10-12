@@ -136,10 +136,26 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
       return MediaItem(id: '', title: '未知');
     }
     final music = musicList[index];
+    // 借用 artist 位显示播放位置数字（mm:ss/总时长），
+    // 与 git 历史 7cbbb28 的做法一致：vivo 等 OEM 锁屏/通知不渲染
+    // 进度条时，至少能在副标题位置看到数字进度
+    final current = nowPlayingDurationCurrent;
+    final total = nowPlayingDurationTotal;
+    String twoDigits(int value) => value.toString().padLeft(2, '0');
+    final progressText =
+        "YakushiinPlayer By Luckykeeper => "
+        "${twoDigits(current.inMinutes)}:${twoDigits(current.inSeconds % 60)}"
+        "/"
+        "${twoDigits(total.inMinutes)}:${twoDigits(total.inSeconds % 60)}";
     return MediaItem(
       id: music.videoUrl ?? '',
       title: music.videoName ?? '未知',
-      duration: nowPlayingDurationTotal,
+      artist: progressText,
+      // duration 为 0 时不传（null）：Android 端会把 0 写入
+      // METADATA_KEY_DURATION，vivo 等 OEM 收到 duration=0 时
+      // 不渲染通知栏播放进度条
+      duration:
+          nowPlayingDurationTotal > Duration.zero ? nowPlayingDurationTotal : null,
     );
   }
 
@@ -149,6 +165,12 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   Timer? updateNotificationBarTimer;
   // 已推送到通知栏的曲目标识，仅变化时更新 MediaItem，避免每秒重建通知
   String _lastNotificationMediaId = "";
+  // 已推送到通知栏的曲目总时长，duration 到达后补推一次 MediaItem，
+  // 保证通知里 METADATA_KEY_DURATION 非 0（vivo 等 OEM 依赖它渲染进度条）
+  Duration _lastNotificationDuration = Duration.zero;
+  // 已推送到通知栏的播放秒位，秒数变化才重建 MediaItem（artist 位显示
+  // mm:ss 进度数字，借用 git 历史 7cbbb28 的做法；实现按需重建）
+  int _lastNotificationProgressSecond = -1;
   late LocationSettings locationSettings;
 
   Position? currentPosition;
@@ -993,10 +1015,26 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
       yakushiinLogger.i("AudioServcies => seek:$position");
       await yakushiinPlayer.seek(position);
     };
+    // 通知/锁屏快退快进（custom action）：相对当前位置 seek ±10 秒
+    handler.onRewind = () async {
+      final target =
+          yakushiinPlayer.state.position - const Duration(seconds: 10);
+      await yakushiinPlayer.seek(
+        target < Duration.zero ? Duration.zero : target,
+      );
+    };
+    handler.onFastForward = () async {
+      final target =
+          yakushiinPlayer.state.position + const Duration(seconds: 10);
+      await yakushiinPlayer.seek(target);
+    };
     handler.onStop = () async {
       yakushiinLogger.i("AudioServcies => stop!");
       try {
-        await yakushiinPlayer.stop();
+        // 划掉通知/通知栏 stop 时不能调用 player.stop()：mpv 的 stop
+        // 会清空播放列表并将索引重置为 0（表现为回到歌单第一首，
+        // 后续 playlist-next 也会随之报错）。改为暂停，保留当前曲目与进度
+        await yakushiinPlayer.pause();
       } catch (e) {
         yakushiinLogger.e("停止播放失败:$e");
       }
@@ -1012,8 +1050,9 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
       if (!mounted) return;
       // 每秒检测 Anime4K 设置变更（暂停/缓冲时 position 流无事件，这里保证仍能热更新）
       _checkAnime4kSettingChanged();
-      // 媒体信息（标题/时长）只在曲目变化时推送，播放进度每秒单独更新，
-      // 避免每秒重建 MediaItem 触发通知栏反复重建
+      // MediaItem 按需重建：仅当曲目变化 / duration 到达 / 播放秒位变化时推送；
+      // artist 位借用显示 mm:ss 进度数字（git 历史 7cbbb28 的做法），
+      // 秒位不变时不重建通知，其余每秒仅更新 position/bufferedPosition
       final musicList = ref.read(currentPlayList).musicList;
       final nowIndex = ref.read(nowPlayingIndexProvider);
       final currentMusic =
@@ -1023,8 +1062,18 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
           ? musicList[nowIndex]
           : null;
       final mediaId = currentMusic?.videoUrl ?? '';
-      if (mediaId != _lastNotificationMediaId) {
+      // 切歌瞬间 mpv 的 duration stream 往往还没上报（MediaItem 先以
+      // duration=null 发出），duration 到达后必须补推一次 MediaItem，
+      // 否则通知里 METADATA_KEY_DURATION 停留在缺失状态，vivo 不渲染进度条
+      final durationChanged = nowPlayingDurationTotal != _lastNotificationDuration;
+      final progressChanged =
+          nowPlayingDurationCurrent.inSeconds != _lastNotificationProgressSecond;
+      if (mediaId != _lastNotificationMediaId ||
+          durationChanged ||
+          progressChanged) {
         _lastNotificationMediaId = mediaId;
+        _lastNotificationDuration = nowPlayingDurationTotal;
+        _lastNotificationProgressSecond = nowPlayingDurationCurrent.inSeconds;
         handler.updatePlaybackState(
           playing: yakushiinPlayer.state.playing,
           position: yakushiinPlayer.state.position,
@@ -1483,6 +1532,8 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
     handler.onNext = null;
     handler.onPrevious = null;
     handler.onSeek = null;
+    handler.onRewind = null;
+    handler.onFastForward = null;
     handler.onStop = null;
     handler.updatePlaybackState(
       playing: false,

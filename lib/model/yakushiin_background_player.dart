@@ -18,9 +18,29 @@ class MediaKitAudioHandler extends BaseAudioHandler {
   Future<void> Function()? onPrevious;
   Future<void> Function()? onStop;
   Future<void> Function(Duration position)? onSeek; // 注意参数
+  Future<void> Function()? onRewind; // 通知/锁屏快退（自定义 action）
+  Future<void> Function()? onFastForward; // 通知/锁屏快进（自定义 action）
   Future<void> Function(AudioServiceRepeatMode mode)? onSetRepeatMode;
   Future<void> Function(double volume)? onSetVolume;
   // 无需创建 Player
+
+  @override
+  Future<void> customAction(
+    String name, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    // vivo 等 OEM 的锁屏媒体卡片只对带 custom actions 的会话渲染进度条
+    // （网易云/B站均如此），快进快退由页面回调执行相对 seek
+    yakushiinLogger.i("AudioServcies => customAction:$name");
+    switch (name) {
+      case 'rewind':
+        if (onRewind != null) await onRewind!();
+        break;
+      case 'forward':
+        if (onFastForward != null) await onFastForward!();
+        break;
+    }
+  }
 
   @override
   Future<void> play() async {
@@ -84,7 +104,17 @@ class MediaKitAudioHandler extends BaseAudioHandler {
     final isPlaying = playing ?? playbackState.value.playing;
     final controls = [
       MediaControl.skipToPrevious,
+      MediaControl.custom(
+        androidIcon: 'drawable/audio_service_fast_rewind',
+        label: 'Rewind',
+        name: 'rewind',
+      ),
       isPlaying ? MediaControl.pause : MediaControl.play,
+      MediaControl.custom(
+        androidIcon: 'drawable/audio_service_fast_forward',
+        label: 'Forward',
+        name: 'forward',
+      ),
       MediaControl.skipToNext,
       MediaControl.stop,
     ];
@@ -92,6 +122,10 @@ class MediaKitAudioHandler extends BaseAudioHandler {
     playbackState.add(
       playbackState.value.copyWith(
         controls: controls,
+        // 必须显式声明 seek：audio_service 的 Android 端不会自动启用
+        // ACTION_SEEK_TO（唯一影响通知栏外观的 action），vivo 等 OEM
+        // 不收到该 action 时不会渲染通知播放进度条
+        systemActions: const {MediaAction.seek},
         playing: isPlaying,
         // 播放中必须为 ready：audio_service 对 idle 会按 STATE_NONE 上报，
         // 锁屏/车机状态异常，且导航声音通道的音频焦点同步依赖该状态判断

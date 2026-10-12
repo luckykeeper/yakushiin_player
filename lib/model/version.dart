@@ -5,8 +5,8 @@
 // @Project       : yakushiin_player
 
 const appIdentity = "YakushiinPlayer";
-const appVersion = '1.0.4.5';
-const buildTime = "Build20260914";
+const appVersion = '1.0.5.6';
+const buildTime = "Build20260917";
 String yakushininPlayerUserAgent = "$appIdentity ${appVersion}_$buildTime";
 Map<String, String> yakushininPlayerUserAgentMap = <String, String>{
   "User-Agent": "$appIdentity ${appVersion}_$buildTime",
