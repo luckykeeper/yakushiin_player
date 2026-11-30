@@ -23,6 +23,12 @@ class GatewaySetting extends HiveObject {
   /// Android：是否在系统注册 lys:// 深链接（activity-alias 动态启停）
   bool deepLinkEnabled;
 
+  /// 组网同步开关（默认关闭；开启后优先从直连/打洞设备按 MD5 取文件）
+  bool p2pEnabled;
+
+  /// 组网设备 ID（首次开启时生成并持久化）
+  String p2pDeviceId;
+
   GatewaySetting({
     this.id = 0,
     required this.gatewayAddress,
@@ -32,6 +38,8 @@ class GatewaySetting extends HiveObject {
     this.anime4kMode = "off",
     this.audioChannel = "music",
     this.deepLinkEnabled = false,
+    this.p2pEnabled = false,
+    this.p2pDeviceId = '',
   });
 
   Map<String, dynamic> toJson() {

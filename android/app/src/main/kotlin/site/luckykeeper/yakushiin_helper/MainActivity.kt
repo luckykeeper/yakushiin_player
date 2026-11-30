@@ -12,6 +12,8 @@ class MainActivity : AudioServiceActivity() {
             "site.luckykeeper.yakushiin_player/deeplink"
         private const val DEEP_LINK_ALIAS =
             "site.luckykeeper.yakushiin_player.DeepLinkAlias"
+        private const val P2P_CHANNEL = "noaHandler/p2p"
+        private var p2pCore: site.luckykeeper.noap2p.mobile.Core? = null
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -29,6 +31,52 @@ class MainActivity : AudioServiceActivity() {
                 }
                 "isDeepLinkEnabled" -> result.success(isDeepLinkEnabled())
                 else -> result.notImplemented()
+            }
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            P2P_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "start" -> {
+                        val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
+                        p2pCore?.stop()
+                        val core = site.luckykeeper.noap2p.mobile.Core()
+                        core.start(
+                            args["token"] as? String ?: "",
+                            args["apiUrl"] as? String ?: "",
+                            args["deviceId"] as? String ?: "",
+                            args["deviceName"] as? String ?: "",
+                            args["musicDir"] as? String ?: ""
+                        )
+                        p2pCore = core
+                        result.success(true)
+                    }
+                    "setAllowedMD5s" -> {
+                        val json = (call.arguments as? Map<*, *>)?.get("json") as? String ?: "[]"
+                        p2pCore?.setAllowedMD5sJSON(json)
+                        result.success(true)
+                    }
+                    "requestFile" -> {
+                        val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
+                        result.success(
+                            p2pCore?.requestFile(
+                                args["md5"] as? String ?: "",
+                                args["destDir"] as? String ?: ""
+                            )
+                        )
+                    }
+                    "status" -> result.success(p2pCore?.statusJSON() ?: "{\"enabled\":false}")
+                    "stop" -> {
+                        p2pCore?.stop()
+                        p2pCore = null
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("P2P_ERROR", e.message, null)
             }
         }
     }
@@ -61,3 +109,4 @@ class MainActivity : AudioServiceActivity() {
         return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
     }
 }
+

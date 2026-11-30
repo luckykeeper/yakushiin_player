@@ -1,6 +1,6 @@
 // 第一部分：Gradle构建脚本自身的配置（最关键！）
 buildscript {
-    ext.kotlin_version = '2.3.0' // 推荐版本，兼容性好
+    ext.kotlin_version = '2.4.20' // 推荐版本，兼容性好
     
     repositories {
         // 【核心】国内镜像源必须放在最前面
@@ -14,8 +14,8 @@ buildscript {
     }
     
     dependencies {
-        // 使用与Gradle 8.9兼容的稳定版本
-        classpath 'com.android.tools.build:gradle:8.11.1' // 或 8.3.0
+        // Flutter 3.50 + Gradle 9.5 + AGP 9.3
+        classpath 'com.android.tools.build:gradle:9.3.1' // 或 8.3.0
         classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
     }
 }
@@ -47,3 +47,6 @@ subprojects {
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }
+
+
+

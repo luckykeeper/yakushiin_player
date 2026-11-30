@@ -51,3 +51,11 @@ app.*.map.json
 // Weather Api Key
 lib/model/weather_api_key.dart
 android/key.properties
+
+# P2P v2 Go 原生构建产物（由 scripts/build_noa_p2p_* 生成，CI/本地构建产出，不入 git）
+/android/app/libs/
+/ios/Runner/Frameworks/
+/libnoa_p2p.dylib
+/libnoa_p2p.h
+/noa_p2p.dll
+/noa_p2p.h

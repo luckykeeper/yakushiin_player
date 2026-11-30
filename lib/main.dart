@@ -5,6 +5,7 @@
 // @Project       : yakushiin_player
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:adaptive_theme/adaptive_theme.dart';
 import 'package:audio_service/audio_service.dart';
@@ -27,6 +28,7 @@ import 'package:yakushiin_player/page/settings_page.dart';
 import 'package:yakushiin_player/page/sync_page.dart';
 import 'package:yakushiin_player/page/welcome_page.dart';
 import 'package:yakushiin_player/page/yakushiin_player.dart';
+import 'package:yakushiin_player/services/noa_p2p_bridge.dart';
 import 'package:yakushiin_player/theme/font.dart';
 
 void main() async {
@@ -86,6 +88,33 @@ void main() async {
   await yakushiinLoggerInstance.loggerInit();
   // 同步 Android 深链接注册状态（iOS 由 Info.plist 静态注册）
   await syncDeepLinkRegistration();
+  try {
+    final savedP2P = yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+        .getAt(0);
+    if (savedP2P?.p2pEnabled == true) {
+      final musicFiles =
+          yakushiinRuntimeEnvironment.musicDir
+              .listSync()
+              .whereType<File>()
+              .map((f) => f.path.split(Platform.pathSeparator).last)
+              .where((name) => RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(name))
+              .toList();
+      await NoaP2PBridge.instance.apply(
+        enabled: true,
+        token: savedP2P!.gatewayToken,
+        apiUrl: savedP2P.gatewayAddress,
+        deviceId: "",
+        deviceName:
+            savedP2P.p2pDeviceId.isNotEmpty
+                ? savedP2P.p2pDeviceId
+                : "YakushiinPlayer",
+        musicDir: yakushiinRuntimeEnvironment.musicDir.path,
+      );
+      await NoaP2PBridge.instance.setAllowedMD5s(musicFiles);
+    }
+  } catch (e) {
+    yakushiinLogger.w("启动时恢复组网设置失败：$e");
+  }
   // if (yakushiinRuntimeEnvironment.isAndroidPlatform) {
   //   await FlutterBackground.hasPermissions;
   // final androidConfig = FlutterBackgroundAndroidConfig(
@@ -120,12 +149,22 @@ void main() async {
   );
 
   // 导航声音通道下随播放状态申请/释放音频焦点（音乐通道与 iOS 保持原有行为）
+  bool? lastAudioServicePlaying;
   yakushiinBackgroundPlayerHandler.playbackState.listen((state) {
     final playing =
         state.playing &&
         state.processingState != AudioProcessingState.idle &&
         state.processingState != AudioProcessingState.completed;
+    if (lastAudioServicePlaying != playing) {
+      lastAudioServicePlaying = playing;
+      yakushiinLogger.i(
+        "AudioService playbackState => playing:$playing processing:${state.processingState} controls:${state.controls.length}",
+      );
+    }
     unawaited(syncAudioSessionFocusWithPlayback(playing));
+  });
+  AudioService.asyncError.listen((error) {
+    yakushiinLogger.e("AudioService 异步错误: $error");
   });
 
   // 电池优化

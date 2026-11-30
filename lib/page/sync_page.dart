@@ -17,8 +17,10 @@ import 'package:yakushiin_player/model/yakushiin_logger.dart';
 import 'package:yakushiin_player/subfunction/get_total_size_of_files_in_dir.dart';
 import 'package:yakushiin_player/theme/font.dart';
 import 'package:yakushiin_player/yakushiin_widgets/commin_question_dialog.dart';
+import 'package:yakushiin_player/services/noa_p2p_bridge.dart';
 import 'package:yakushiin_player/yakushiin_widgets/common_error_dialog.dart';
 import 'package:yakushiin_player/yakushiin_widgets/common_success_dialog.dart';
+import 'package:yakushiin_player/yakushiin_widgets/p2p_status_table.dart';
 import 'package:yakushiin_player/yakushiin_widgets/sys_info_bar.dart';
 
 class SyncPlayListPage extends StatefulWidget {
@@ -45,6 +47,8 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
   int lastDoneCount = 0;
   bool lastRunning = false;
   bool resultDialogShown = false;
+  P2PStatus _p2pStatus = const P2PStatus();
+  Timer? _p2pTimer;
 
   Future<void> updateInfo() async {
     // 并发保护：只允许一个实例在跑，期间的新请求合并为一次补跑
@@ -66,8 +70,7 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
               i < yakushiinRuntimeEnvironment.dataEngineForV2PlayList.length;
               i++
             ) {
-              var thisList = yakushiinRuntimeEnvironment
-                  .dataEngineForV2PlayList
+              var thisList = yakushiinRuntimeEnvironment.dataEngineForV2PlayList
                   .getAt(i);
               if (thisList == null) continue;
               for (var music in thisList.musicList ?? const []) {
@@ -100,7 +103,9 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
         }
 
         double localCacheSizeDouble =
-            await getTotalSizeOfFilesInDir(yakushiinRuntimeEnvironment.musicDir) /
+            await getTotalSizeOfFilesInDir(
+              yakushiinRuntimeEnvironment.musicDir,
+            ) /
             1024 /
             1024;
         if (!mounted) return;
@@ -129,19 +134,9 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
     if (!state.running && !resultDialogShown && state.message.isNotEmpty) {
       resultDialogShown = true;
       if (state.success) {
-        commonSuccessDialog(
-          context,
-          "✅全部同步完成",
-          "本地歌单已经成功和网关同步啦~",
-          "好~",
-        );
+        commonSuccessDialog(context, "✅全部同步完成", "本地歌单已经成功和网关同步啦~", "好~");
       } else {
-        commonErrorDialog(
-          context,
-          "⛔同步失败",
-          state.message,
-          "啊这",
-        );
+        commonErrorDialog(context, "⛔同步失败", state.message, "啊这");
       }
     }
     lastRunning = state.running;
@@ -159,16 +154,52 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
     _initialUpdateTimer = Timer(Duration(milliseconds: 500), () async {
       await updateInfo();
     });
+    _p2pTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      final status = await NoaP2PBridge.instance.status();
+      if (!mounted) return;
+      setState(() => _p2pStatus = status);
+    });
   }
 
   @override
   void dispose() {
     _initialUpdateTimer?.cancel();
+    _p2pTimer?.cancel();
     yakushiinBackgroundDownloader.progressNotifier.removeListener(
       _onDownloaderChanged,
     );
     WakelockPlus.disable();
     super.dispose();
+  }
+
+  String _p2pStatusText() {
+    final savedEnabled =
+        yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+            .getAt(0)
+            ?.p2pEnabled ??
+        false;
+    if (!savedEnabled) return "组网：关闭（在设置页开启）";
+    if (!_p2pStatus.enabled) {
+      return _p2pStatus.lastError.isNotEmpty
+          ? "组网：启动失败（${_p2pStatus.lastError}）"
+          : "组网：已开启，等待连接";
+    }
+    final peerSummary =
+        _p2pStatus.peerTypes.isEmpty
+            ? ''
+            : '（${_p2pStatus.peerTypes.values.join('/')}）';
+    return "组网：${_p2pStatus.connected ? '已连接' : '未连接'} · 本机 ${_p2pStatus.shortDeviceId} · ${_p2pStatus.displayConnectionType} / 对端 ${_p2pStatus.peers.length}$peerSummary${_p2pStatus.lastError.isNotEmpty ? ' · ${_p2pStatus.lastError}' : ''}";
+  }
+
+  Color _p2pStatusColor() {
+    final savedEnabled =
+        yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+            .getAt(0)
+            ?.p2pEnabled ??
+        false;
+    if (!savedEnabled) return Colors.grey;
+    if (_p2pStatus.connected) return Colors.green;
+    return Colors.orange;
   }
 
   @override
@@ -219,6 +250,21 @@ class _SyncPlayListPageState extends State<SyncPlayListPage> {
               ),
               const Divider(),
               systemInfoBar,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _p2pStatusText(),
+                      style: TextStyle(
+                        fontFamily: fontSimkaiFamily,
+                        color: _p2pStatusColor(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              P2PStatusTable(status: _p2pStatus),
               Padding(
                 padding: const EdgeInsets.only(top: 28.0),
                 child: Column(

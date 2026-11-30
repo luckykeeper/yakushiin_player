@@ -57,9 +57,8 @@ class YakushiinLogBuffer extends LogOutput {
         "${eventTime.minute.toString().padLeft(2, '0')}:"
         "${eventTime.second.toString().padLeft(2, '0')}";
     final levelText = event.origin.level.name.toUpperCase();
-    final errorText = event.origin.error == null
-        ? ""
-        : " | ${event.origin.error}";
+    final errorText =
+        event.origin.error == null ? "" : " | ${event.origin.error}";
     final line = "[$timeText][$levelText] ${event.origin.message}$errorText";
     // 最新日志插到最前面
     _pending.insert(0, line);
@@ -101,7 +100,9 @@ class YakushiinLogger extends LogOutput {
         "${eventTime.second.toString().padLeft(2, '0')}";
     final levelText = origin.level.name.toUpperCase();
     final errorText = origin.error == null ? "" : " | ${origin.error}";
-    final lines = <String>["[$timeText][$levelText] ${origin.message}$errorText"];
+    final lines = <String>[
+      "[$timeText][$levelText] ${origin.message}$errorText",
+    ];
     final stackTrace = origin.stackTrace;
     if (stackTrace != null) {
       final stackLines = stackTrace.toString().trim().split("\n");
@@ -130,9 +131,7 @@ class YakushiinLogger extends LogOutput {
         await _writeChain;
       }
       // 启动信息（此时起全部日志都会实时写入文件）
-      yakushiinLogger.i(
-        "日志输出初始化完成 | ${Platform.operatingSystemVersion}",
-      );
+      yakushiinLogger.i("日志输出初始化完成 | ${Platform.operatingSystemVersion}");
       yakushiinLogger.i(
         "isDesktop:${yakushiinRuntimeEnvironment.isDesktopPlatform}",
       );

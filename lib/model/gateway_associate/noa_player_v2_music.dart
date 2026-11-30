@@ -48,8 +48,7 @@ class NoaPlayerV2Music extends HiveObject {
     subTitleLang = json['subTitleLang'];
     subTitleMd5 = json['subTitleMd5'];
     // 兼容老网关 / 老数据：未下发或为 0 时按 100 处理
-    volumeRatio =
-        (json['volumeRatio'] as num?)?.toDouble() ?? 100;
+    volumeRatio = (json['volumeRatio'] as num?)?.toDouble() ?? 100;
     if (volumeRatio == 0) {
       volumeRatio = 100;
     }

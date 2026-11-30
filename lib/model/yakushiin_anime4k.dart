@@ -30,9 +30,7 @@ const List<String> yakushiinAnime4kShaderFiles = [
 ];
 
 /// 「低端 GPU」档（Fast）：仅做 CNN 还原，最轻量；放大交给 mpv 高质量缩放器
-const List<String> yakushiinAnime4kFastChain = [
-  "Anime4K_Restore_CNN_S.glsl",
-];
+const List<String> yakushiinAnime4kFastChain = ["Anime4K_Restore_CNN_S.glsl"];
 
 /// 「高质量」档桌面端：Anime4K 官方 High-end Mode A/B/C（VL 链）
 const Map<String, List<String>> yakushiinAnime4kDesktopHqPresets = {

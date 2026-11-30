@@ -5,6 +5,7 @@
 // @Project       : yakushiin_player
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
@@ -15,8 +16,10 @@ import 'package:yakushiin_player/model/yakushiin_audio_session.dart';
 import 'package:yakushiin_player/model/yakushiin_background_player.dart';
 import 'package:yakushiin_player/model/yakushiin_deeplink.dart';
 import 'package:yakushiin_player/model/yakushiin_logger.dart';
+import 'package:yakushiin_player/services/noa_p2p_bridge.dart';
 import 'package:yakushiin_player/theme/font.dart';
 import 'package:yakushiin_player/yakushiin_widgets/custom_switch_with_description.dart';
+import 'package:yakushiin_player/yakushiin_widgets/p2p_status_table.dart';
 import 'package:yakushiin_player/yakushiin_widgets/sys_info_bar.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -30,10 +33,15 @@ class _SettingsPageState extends State<SettingsPage> {
   TextEditingController gatewayAddressController = TextEditingController();
   TextEditingController gatewayTokenController = TextEditingController();
   TextEditingController weatherApiTokenController = TextEditingController();
+  TextEditingController p2pDeviceIdController = TextEditingController();
   bool tvMode = false;
   String anime4kMode = "off";
   String audioChannel = audioChannelMusic;
   bool deepLinkEnabled = false;
+  bool p2pEnabled = false;
+  String p2pDeviceId = '';
+  P2PStatus _p2pStatus = const P2PStatus();
+  Timer? _p2pTimer;
   final GlobalKey _formKey = GlobalKey<FormState>();
 
   // Anime4K 设置档位：off / Fast / HQ（A/B/C 模式由播放器根据视频分辨率动态决定）
@@ -69,6 +77,8 @@ class _SettingsPageState extends State<SettingsPage> {
     gatewayAddressController.dispose();
     gatewayTokenController.dispose();
     weatherApiTokenController.dispose();
+    p2pDeviceIdController.dispose();
+    _p2pTimer?.cancel();
     super.dispose();
   }
 
@@ -115,11 +125,41 @@ class _SettingsPageState extends State<SettingsPage> {
                   .getAt(0)
                   ?.deepLinkEnabled ??
               false;
+          p2pEnabled =
+              yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+                  .getAt(0)
+                  ?.p2pEnabled ??
+              false;
+          p2pDeviceId =
+              yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+                  .getAt(0)
+                  ?.p2pDeviceId ??
+              "";
+          p2pDeviceIdController.text = p2pDeviceId;
         });
       } catch (e) {
         yakushiinLogger.e("initState 拉取网关配置失败或尚未配置过网关信息！异常信息：$e");
       }
     });
+    _p2pTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      final status = await NoaP2PBridge.instance.status();
+      if (!mounted) return;
+      setState(() => _p2pStatus = status);
+    });
+  }
+
+  String _p2pStatusText() {
+    if (!p2pEnabled) return "组网状态：关闭";
+    if (!_p2pStatus.enabled) {
+      return _p2pStatus.lastError.isNotEmpty
+          ? "组网状态：启动失败（${_p2pStatus.lastError}）"
+          : "组网状态：已开启，等待连接";
+    }
+    final peerSummary =
+        _p2pStatus.peerTypes.isEmpty
+            ? ''
+            : '（${_p2pStatus.peerTypes.values.join('/')}）';
+    return "组网状态：${_p2pStatus.connected ? '已连接' : '未连接'} · 本机 ${_p2pStatus.shortDeviceId} · ${_p2pStatus.displayConnectionType} / 对端 ${_p2pStatus.peers.length}$peerSummary${_p2pStatus.lastError.isNotEmpty ? ' · ${_p2pStatus.lastError}' : ''}";
   }
 
   @override
@@ -251,8 +291,8 @@ class _SettingsPageState extends State<SettingsPage> {
                               DropdownButton<String>(
                                 value:
                                     _anime4kModeLabels.containsKey(anime4kMode)
-                                    ? anime4kMode
-                                    : "off",
+                                        ? anime4kMode
+                                        : "off",
                                 isExpanded: true,
                                 items:
                                     _anime4kModeLabels.entries
@@ -293,10 +333,10 @@ class _SettingsPageState extends State<SettingsPage> {
                                 DropdownButton<String>(
                                   value:
                                       _audioChannelLabels.containsKey(
-                                        audioChannel,
-                                      )
-                                      ? audioChannel
-                                      : audioChannelMusic,
+                                            audioChannel,
+                                          )
+                                          ? audioChannel
+                                          : audioChannelMusic,
                                   isExpanded: true,
                                   items:
                                       _audioChannelLabels.entries
@@ -312,8 +352,9 @@ class _SettingsPageState extends State<SettingsPage> {
                                           .toList(),
                                   onChanged: (value) {
                                     setState(
-                                      () => audioChannel =
-                                          value ?? audioChannelMusic,
+                                      () =>
+                                          audioChannel =
+                                              value ?? audioChannelMusic,
                                     );
                                   },
                                 ),
@@ -341,6 +382,53 @@ class _SettingsPageState extends State<SettingsPage> {
                           ],
                         ),
                     ],
+                    const Divider(),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: CustomSwitchWithDescription(
+                            value: p2pEnabled,
+                            onChanged: (value) {
+                              setState(() => p2pEnabled = value);
+                            },
+                            title: "组网同步",
+                            description:
+                                "开启后同步时优先从已直连/打洞的设备按 MD5 取文件，失败自动回落网关；默认关闭",
+                            leading: const Icon(Icons.hub),
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                          ),
+                        ),
+                      ],
+                    ),
+                    TextField(
+                      controller: p2pDeviceIdController,
+                      decoration: const InputDecoration(
+                        labelText: "设备名称（友好名称）",
+                        hintText: "如 客厅电脑、手机；留空默认使用设备 ID",
+                        helperText:
+                            "DeviceID 由本机密钥自动派生，无需填写；此名称会展示给同 Token 的其他设备",
+                      ),
+                      onChanged: (value) => p2pDeviceId = value.trim(),
+                    ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _p2pStatusText(),
+                            style: TextStyle(
+                              color:
+                                  p2pEnabled && _p2pStatus.connected
+                                      ? Colors.green
+                                      : p2pEnabled
+                                      ? Colors.orange
+                                      : Colors.grey,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    P2PStatusTable(status: _p2pStatus),
                     Padding(
                       padding: const EdgeInsets.only(top: 28.0),
                       child: Column(
@@ -359,6 +447,8 @@ class _SettingsPageState extends State<SettingsPage> {
                                   onPressed: () async {
                                     if ((_formKey.currentState as FormState)
                                         .validate()) {
+                                      p2pDeviceId =
+                                          p2pDeviceIdController.text.trim();
                                       try {
                                         // 使用固定 key 的原子 put 覆盖，避免 clear+add
                                         // 窗口期内播放页读到空配置
@@ -380,6 +470,8 @@ class _SettingsPageState extends State<SettingsPage> {
                                                 audioChannel: audioChannel,
                                                 deepLinkEnabled:
                                                     deepLinkEnabled,
+                                                p2pEnabled: p2pEnabled,
+                                                p2pDeviceId: p2pDeviceId,
                                               ),
                                             );
                                         // 保存成功后立即应用（仅移动端生效）
@@ -400,6 +492,49 @@ class _SettingsPageState extends State<SettingsPage> {
                                             deepLinkEnabled,
                                           );
                                         }
+                                        List<String> musicFiles = [];
+                                        try {
+                                          musicFiles =
+                                              yakushiinRuntimeEnvironment
+                                                  .musicDir
+                                                  .listSync()
+                                                  .whereType<File>()
+                                                  .map(
+                                                    (f) =>
+                                                        f.path
+                                                            .split(
+                                                              Platform
+                                                                  .pathSeparator,
+                                                            )
+                                                            .last,
+                                                  )
+                                                  .where(
+                                                    (name) => RegExp(
+                                                      r'^[0-9a-fA-F]{32}$',
+                                                    ).hasMatch(name),
+                                                  )
+                                                  .toList();
+                                        } catch (e) {
+                                          yakushiinLogger.w(
+                                            "读取本地 MD5 文件列表失败：$e",
+                                          );
+                                        }
+                                        await NoaP2PBridge.instance.apply(
+                                          enabled: p2pEnabled,
+                                          token: gatewayTokenController.text,
+                                          apiUrl: gatewayAddressController.text,
+                                          deviceId: "",
+                                          deviceName:
+                                              p2pDeviceId.isNotEmpty
+                                                  ? p2pDeviceId
+                                                  : "YakushiinPlayer",
+                                          musicDir:
+                                              yakushiinRuntimeEnvironment
+                                                  .musicDir
+                                                  .path,
+                                        );
+                                        await NoaP2PBridge.instance
+                                            .setAllowedMD5s(musicFiles);
                                         BotToast.showSimpleNotification(
                                           duration: const Duration(seconds: 2),
                                           hideCloseButton: false,

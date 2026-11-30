@@ -32,8 +32,10 @@ import 'package:yakushiin_player/model/yakushiin_audio_session.dart';
 import 'package:yakushiin_player/model/yakushiin_background_player.dart';
 import 'package:yakushiin_player/model/yakushiin_logger.dart';
 import 'package:yakushiin_player/model/yakushiin_windows_feature_window_pin_top.dart';
+import 'package:yakushiin_player/services/noa_p2p_bridge.dart';
 import 'package:yakushiin_player/theme/font.dart';
 import 'package:yakushiin_player/yakushiin_widgets/clock.dart';
+import 'package:yakushiin_player/yakushiin_widgets/p2p_status_table.dart';
 import 'package:yakushiin_player/yakushiin_widgets/weather_icon.dart';
 
 class YakushiinPlayerPage extends ConsumerStatefulWidget {
@@ -155,8 +157,23 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
       // METADATA_KEY_DURATION，vivo 等 OEM 收到 duration=0 时
       // 不渲染通知栏播放进度条
       duration:
-          nowPlayingDurationTotal > Duration.zero ? nowPlayingDurationTotal : null,
+          nowPlayingDurationTotal > Duration.zero
+              ? nowPlayingDurationTotal
+              : null,
     );
+  }
+
+  String _p2pStatusText() {
+    if (!_p2pStatus.enabled) {
+      return _p2pStatus.lastError.isNotEmpty
+          ? "组网：启动失败（${_p2pStatus.lastError}）"
+          : "组网：关闭或未启动";
+    }
+    final peerSummary =
+        _p2pStatus.peerTypes.isEmpty
+            ? ''
+            : '（${_p2pStatus.peerTypes.values.join('/')}）';
+    return "组网：${_p2pStatus.connected ? '已连接' : '未连接'} · 本机 ${_p2pStatus.shortDeviceId} · ${_p2pStatus.displayConnectionType} / 对端 ${_p2pStatus.peers.length}$peerSummary${_p2pStatus.lastError.isNotEmpty ? ' · ${_p2pStatus.lastError}' : ''}";
   }
 
   // 定位
@@ -171,6 +188,8 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   // 已推送到通知栏的播放秒位，秒数变化才重建 MediaItem（artist 位显示
   // mm:ss 进度数字，借用 git 历史 7cbbb28 的做法；实现按需重建）
   int _lastNotificationProgressSecond = -1;
+  P2PStatus _p2pStatus = const P2PStatus();
+  Timer? _p2pStatusTimer;
   late LocationSettings locationSettings;
 
   Position? currentPosition;
@@ -372,30 +391,25 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
     // 仅在显示尺寸超过视频分辨率（需要放大）时才启用，避免无谓的 GPU 开销
     final needsUpscale =
         min(
-              _anime4kViewportWidth / videoWidth,
-              _anime4kViewportHeight / videoHeight,
-            ) >
-            1.0;
+          _anime4kViewportWidth / videoWidth,
+          _anime4kViewportHeight / videoHeight,
+        ) >
+        1.0;
     if (!needsUpscale) {
       return (const <String>[], "待机（显示尺寸未超过视频分辨率）");
     }
     final mode = yakushiinAnime4kModeByHeight(videoHeight);
     if (_anime4kQuality == "Fast") {
       // 低端 GPU：官方轻量方案，仅 CNN 还原，不追加放大卷积
-      return (
-        yakushiinAnime4kFastChain,
-        "快速（${videoHeight}p，低端 GPU 轻量还原）",
-      );
+      return (yakushiinAnime4kFastChain, "快速（${videoHeight}p，低端 GPU 轻量还原）");
     }
     final isDesktop = yakushiinRuntimeEnvironment.isDesktopPlatform;
-    final presets = isDesktop
-        ? yakushiinAnime4kDesktopHqPresets
-        : yakushiinAnime4kMobileHqPresets;
+    final presets =
+        isDesktop
+            ? yakushiinAnime4kDesktopHqPresets
+            : yakushiinAnime4kMobileHqPresets;
     final chain = presets[mode] ?? const <String>[];
-    return (
-      chain,
-      "模式$mode（${videoHeight}p，高质量${isDesktop ? "" : "-移动端"}）",
-    );
+    return (chain, "模式$mode（${videoHeight}p，高质量${isDesktop ? "" : "-移动端"}）");
   }
 
   /// 应用 mpv 高质量缩放参数（启用增强时），并记录原值以便关闭时恢复
@@ -496,8 +510,9 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
       // 回读校验（按文件名匹配，兼容 mpv 对路径的规范化与大小写差异）
       final current = await player.getProperty("glsl-shaders");
       final lowerCurrent = current.toLowerCase();
-      final missing =
-          chain.where((name) => !lowerCurrent.contains(name.toLowerCase()));
+      final missing = chain.where(
+        (name) => !lowerCurrent.contains(name.toLowerCase()),
+      );
       if (current.isEmpty || missing.isNotEmpty) {
         throw Exception("mpv 未接受着色器：${missing.join(", ")}");
       }
@@ -721,9 +736,7 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
           // 保留 _lastAnime4kRawSetting，用 _anime4kNeedsRetry 驱动退避重试
           _anime4kAppliedKey = "";
           _anime4kNeedsRetry = true;
-          _anime4kNextRetryAt = DateTime.now().add(
-            const Duration(seconds: 5),
-          );
+          _anime4kNextRetryAt = DateTime.now().add(const Duration(seconds: 5));
         }
       } else {
         // 目标状态与已应用状态一致，清除失败重试标记
@@ -731,9 +744,8 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
         _anime4kNextRetryAt = null;
       }
       // 应用失败时在状态中标注，避免调试区显示成已生效
-      final displayStatus = (needApply && !applied)
-          ? "$statusText（应用失败，重试中）"
-          : statusText;
+      final displayStatus =
+          (needApply && !applied) ? "$statusText（应用失败，重试中）" : statusText;
       if (!mounted) {
         return;
       }
@@ -897,6 +909,11 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   void initState() {
     super.initState();
     WakelockPlus.enable();
+    _p2pStatusTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      final status = await NoaP2PBridge.instance.status();
+      if (!mounted) return;
+      setState(() => _p2pStatus = status);
+    });
     initPedometerPlatformState();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (Platform.isIOS) {
@@ -1056,18 +1073,18 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
       final musicList = ref.read(currentPlayList).musicList;
       final nowIndex = ref.read(nowPlayingIndexProvider);
       final currentMusic =
-          (musicList != null &&
-              nowIndex >= 0 &&
-              nowIndex < musicList.length)
-          ? musicList[nowIndex]
-          : null;
+          (musicList != null && nowIndex >= 0 && nowIndex < musicList.length)
+              ? musicList[nowIndex]
+              : null;
       final mediaId = currentMusic?.videoUrl ?? '';
       // 切歌瞬间 mpv 的 duration stream 往往还没上报（MediaItem 先以
       // duration=null 发出），duration 到达后必须补推一次 MediaItem，
       // 否则通知里 METADATA_KEY_DURATION 停留在缺失状态，vivo 不渲染进度条
-      final durationChanged = nowPlayingDurationTotal != _lastNotificationDuration;
+      final durationChanged =
+          nowPlayingDurationTotal != _lastNotificationDuration;
       final progressChanged =
-          nowPlayingDurationCurrent.inSeconds != _lastNotificationProgressSecond;
+          nowPlayingDurationCurrent.inSeconds !=
+          _lastNotificationProgressSecond;
       if (mediaId != _lastNotificationMediaId ||
           durationChanged ||
           progressChanged) {
@@ -1218,9 +1235,7 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
             ref.read(currentPlayList).musicList![playList.index].volumeRatio;
         final double appliedVolume = volumeRatio <= 0 ? 100 : volumeRatio;
         await yakushiinPlayer.setVolume(appliedVolume);
-        yakushiinLogger.i(
-          "应用相对音量:$appliedVolume ($nowPlayingMusicName)",
-        );
+        yakushiinLogger.i("应用相对音量:$appliedVolume ($nowPlayingMusicName)");
 
         // 更新播放状态到数据库
         for (var i = 0; i < ref.read(currentPlayList).musicList!.length; i++) {
@@ -1516,6 +1531,7 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
     FlutterVolumeController.removeListener();
     getLocationAndWeatherTimer?.cancel();
     updateNotificationBarTimer?.cancel();
+    _p2pStatusTimer?.cancel();
     checkPlayListEndTimer?.cancel();
     checkPlayingMusicEndTimer?.cancel();
     _anime4kViewportDebounce?.cancel();
@@ -1832,8 +1848,8 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
               ),
               // 天气与计步均无内容时（如 PC 端拿不到定位），隐藏这一行与多余的分隔线
               if (!(yakushiinRuntimeEnvironment.isDesktopPlatform
-                      ? currentWeather == null
-                      : (pedometerStep == 0 && currentWeather == null)))
+                  ? currentWeather == null
+                  : (pedometerStep == 0 && currentWeather == null)))
                 const Divider(),
               yakushiinRuntimeEnvironment.isDesktopPlatform
                   ? MaterialDesktopVideoControlsTheme(
@@ -2662,6 +2678,17 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
               const Divider(),
               ExcludeSemantics(
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(_p2pStatusText(), style: styleFontSimkaiBoldLarge),
+                    const SizedBox(height: 8),
+                    P2PStatusTable(status: _p2pStatus),
+                  ],
+                ),
+              ),
+              const Divider(),
+              ExcludeSemantics(
+                child: Column(
                   children: [
                     Text(
                       "当前缓存状态: $nowBufferStatus",
@@ -2821,9 +2848,10 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
                 margin: const EdgeInsets.fromLTRB(8, 4, 8, 8),
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? Colors.black
-                      : Colors.grey[200],
+                  color:
+                      Theme.of(context).brightness == Brightness.dark
+                          ? Colors.black
+                          : Colors.grey[200],
                   border: Border.all(color: Colors.cyan, width: 1),
                   borderRadius: BorderRadius.circular(8),
                 ),

@@ -44,7 +44,8 @@ AudioSessionConfiguration buildAudioSessionConfiguration(String channel) {
   if (channel == audioChannelNavigation) {
     return AudioSessionConfiguration(
       avAudioSessionCategory: AVAudioSessionCategory.playback,
-      avAudioSessionCategoryOptions: AVAudioSessionCategoryOptions.mixWithOthers,
+      avAudioSessionCategoryOptions:
+          AVAudioSessionCategoryOptions.mixWithOthers,
       avAudioSessionMode: AVAudioSessionMode.defaultMode,
       androidAudioAttributes: const AndroidAudioAttributes(
         contentType: AndroidAudioContentType.music,
@@ -101,9 +102,7 @@ Future<void> syncAudioSessionFocusWithPlayback(
       await session.setActive(true);
       _navigationFocusActive = true;
     }
-    yakushiinLogger.i(
-      shouldActive ? "导航通道：已申请音频焦点（导航用途）" : "导航通道：已释放音频焦点",
-    );
+    yakushiinLogger.i(shouldActive ? "导航通道：已申请音频焦点（导航用途）" : "导航通道：已释放音频焦点");
   } catch (e) {
     yakushiinLogger.e("导航通道音频焦点同步失败：$e");
   }

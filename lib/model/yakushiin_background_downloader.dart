@@ -18,6 +18,7 @@ import 'package:yakushiin_player/model/gateway_associate/noa_player_v2_playlist.
 import 'package:yakushiin_player/model/runtime.dart';
 import 'package:yakushiin_player/model/version.dart';
 import 'package:yakushiin_player/model/yakushiin_logger.dart';
+import 'package:yakushiin_player/services/noa_p2p_bridge.dart';
 import 'package:yakushiin_player/theme/font.dart';
 
 /// 下载器状态快照，供同步页 UI 监听
@@ -57,7 +58,9 @@ class YakushiinDownloadState {
       running: running ?? this.running,
       nowHandlingName: nowHandlingName ?? this.nowHandlingName,
       downloadProgress:
-          clearDownloadProgress ? null : (downloadProgress ?? this.downloadProgress),
+          clearDownloadProgress
+              ? null
+              : (downloadProgress ?? this.downloadProgress),
       doneCount: doneCount ?? this.doneCount,
       totalCount: totalCount ?? this.totalCount,
       skippedCount: skippedCount ?? this.skippedCount,
@@ -114,9 +117,14 @@ class YakushiinBackgroundDownloader {
     try {
       final plugin = FlutterLocalNotificationsPlugin();
       const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-      await plugin.initialize(settings: const InitializationSettings(android: androidInit));
-      final android = plugin.resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>();
+      await plugin.initialize(
+        settings: const InitializationSettings(android: androidInit),
+      );
+      final android =
+          plugin
+              .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin
+              >();
       if (android != null) {
         try {
           await android.requestNotificationsPermission();
@@ -158,8 +166,11 @@ class YakushiinBackgroundDownloader {
   }
 
   Future<void> _startForegroundService(String title, String body) async {
-    final android = _notifications?.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
+    final android =
+        _notifications
+            ?.resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin
+            >();
     if (android == null) return;
     try {
       await android.startForegroundService(
@@ -167,7 +178,9 @@ class YakushiinBackgroundDownloader {
         title: title,
         body: body,
         notificationDetails: _runningNotificationDetails(0),
-        foregroundServiceTypes: {AndroidServiceForegroundType.foregroundServiceTypeDataSync},
+        foregroundServiceTypes: {
+          AndroidServiceForegroundType.foregroundServiceTypeDataSync,
+        },
       );
     } catch (e) {
       yakushiinLogger.e("启动下载前台服务失败:$e");
@@ -179,13 +192,17 @@ class YakushiinBackgroundDownloader {
     final state = progressNotifier.value;
     if (state.totalCount <= 0) return;
     final overall =
-        ((state.doneCount + (state.downloadProgress ?? 0)) / state.totalCount *
+        ((state.doneCount + (state.downloadProgress ?? 0)) /
+                state.totalCount *
                 1000)
             .floor();
     if (overall == _lastNotifiedProgress) return;
     _lastNotifiedProgress = overall;
-    final android = _notifications?.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
+    final android =
+        _notifications
+            ?.resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin
+            >();
     if (android == null) return;
     try {
       await android.show(
@@ -200,8 +217,11 @@ class YakushiinBackgroundDownloader {
   }
 
   Future<void> _finishNotification(String title, String body) async {
-    final android = _notifications?.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
+    final android =
+        _notifications
+            ?.resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin
+            >();
     if (android == null) return;
     try {
       await android.stopForegroundService();
@@ -279,9 +299,7 @@ class YakushiinBackgroundDownloader {
             yakushiinLogger.e("复核网关歌单异常，继续重试:$e");
           }
           if (!stillExists) {
-            yakushiinLogger.w(
-              "$name 已不在网关歌单中（网关已删除），停止重试，本地文件将在收尾时按游离文件清理",
-            );
+            yakushiinLogger.w("$name 已不在网关歌单中（网关已删除），停止重试，本地文件将在收尾时按游离文件清理");
             _updateState(
               progressNotifier.value.copyWith(
                 nowHandlingName: "⏭$name 已被网关删除，跳过下载",
@@ -314,7 +332,9 @@ class YakushiinBackgroundDownloader {
     for (final playList in fresh.playList!) {
       for (final m in playList.musicList ?? const []) {
         final urlMatched =
-            m.videoUrl != null && m.videoUrl!.isNotEmpty && m.videoUrl == music.videoUrl;
+            m.videoUrl != null &&
+            m.videoUrl!.isNotEmpty &&
+            m.videoUrl == music.videoUrl;
         final md5Matched =
             m.videoMd5 != null &&
             m.videoMd5!.isNotEmpty &&
@@ -335,6 +355,41 @@ class YakushiinBackgroundDownloader {
     final sep = Platform.pathSeparator;
     if (!await yakushiinRuntimeEnvironment.cacheDir.exists()) {
       await yakushiinRuntimeEnvironment.cacheDir.create(recursive: true);
+    }
+    // 组网同步：开关开启且 Go 核心已连接时，优先按 MD5 从直连/打洞设备取文件
+    try {
+      final setting = yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+          .getAt(0);
+      if (setting?.p2pEnabled != true) {
+        yakushiinLogger.w("下载文件:$url<=>>$md5 组网未开启，回落网关");
+      } else if (!NoaP2PBridge.instance.started) {
+        yakushiinLogger.w("下载文件:$url<=>>$md5 组网核心未启动，回落网关");
+      } else {
+        final p2pPath = await NoaP2PBridge.instance.requestFile(
+          md5,
+          yakushiinRuntimeEnvironment.cacheDir.path,
+        );
+        if (p2pPath == null) {
+          yakushiinLogger.w(
+            "下载文件:$url<=>>$md5 组网获取失败，回落网关：${NoaP2PBridge.instance.lastError}",
+          );
+        } else {
+          final p2pFile = File(p2pPath);
+          if (await p2pFile.exists() && await _fileMd5(p2pFile) == md5) {
+            await _moveToMusicDir(p2pFile, md5, sep);
+            final status = await NoaP2PBridge.instance.status();
+            final channel =
+                status.lastRequestKind.isNotEmpty
+                    ? status.lastRequestKind
+                    : 'unknown';
+            yakushiinLogger.i("下载文件:$url<=>>$md5 组网命中，已从 peer 获取（通道:$channel）");
+            return;
+          }
+          yakushiinLogger.w("下载文件:$url<=>>$md5 组网文件校验失败，回落网关");
+        }
+      }
+    } catch (e) {
+      yakushiinLogger.w("下载文件:$url<=>>$md5 组网获取失败，回落网关：$e");
     }
     // 临时文件带 .part 后缀，避免与正式文件混淆；重试时保留用于续传
     final downloadCacheFile = File(
@@ -378,8 +433,8 @@ class YakushiinBackgroundDownloader {
             // 有已下载内容时请求断点续传
             if (existingLength > 0) "range": "bytes=$existingLength-",
           },
-          validateStatus: (status) =>
-              status != null && status >= 200 && status < 300,
+          validateStatus:
+              (status) => status != null && status >= 200 && status < 300,
         ),
       );
     } on DioException catch (e) {
@@ -400,12 +455,11 @@ class YakushiinBackgroundDownloader {
     final contentLengthHeader = response.headers.value(
       Headers.contentLengthHeader,
     );
-    final remoteLength = contentLengthHeader == null
-        ? -1
-        : int.tryParse(contentLengthHeader) ?? -1;
-    final totalLength = remoteLength >= 0
-        ? remoteLength + existingLength
-        : -1;
+    final remoteLength =
+        contentLengthHeader == null
+            ? -1
+            : int.tryParse(contentLengthHeader) ?? -1;
+    final totalLength = remoteLength >= 0 ? remoteLength + existingLength : -1;
 
     var receivedLength = existingLength;
     final sink = downloadCacheFile.openWrite(
@@ -437,14 +491,10 @@ class YakushiinBackgroundDownloader {
     if (actualMd5 != md5) {
       final size = await downloadCacheFile.length();
       await downloadCacheFile.delete();
-      throw Exception(
-        "MD5 校验失败（期望 $md5，实际 $actualMd5，大小 $size 字节）",
-      );
+      throw Exception("MD5 校验失败（期望 $md5，实际 $actualMd5，大小 $size 字节）");
     }
     await _moveToMusicDir(downloadCacheFile, md5, sep);
-    yakushiinLogger.i(
-      "下载文件:$url<=>>$md5 完成（$receivedLength 字节，md5 校验通过）",
-    );
+    yakushiinLogger.i("下载文件:$url<=>>$md5 完成（$receivedLength 字节，md5 校验通过）");
   }
 
   /// 流式计算文件 md5，避免大文件一次性读入内存
@@ -511,10 +561,7 @@ class YakushiinBackgroundDownloader {
     String failMessage = "";
     try {
       await _initNotifications();
-      await _startForegroundService(
-        "YakushiinPlayer 下载中",
-        "正在从网关拉取歌单信息...",
-      );
+      await _startForegroundService("YakushiinPlayer 下载中", "正在从网关拉取歌单信息...");
 
       final v2Msg = await NoaPlayerV2Msg().getNoaHandlerVideoListV2();
       if (!v2Msg.isSuccess) {
@@ -551,7 +598,7 @@ class YakushiinBackgroundDownloader {
         final putMap = <String, NoaPlayerV2PlayList>{
           for (var p in v2Msg.playList!)
             if (p.playListName != null && p.playListName!.isNotEmpty)
-              p.playListName!: p
+              p.playListName!: p,
         };
         await box.clear();
         await box.putAll(putMap);
@@ -703,7 +750,7 @@ class YakushiinBackgroundDownloader {
         final putMap = <String, NoaPlayerV2PlayList>{
           for (var p in fresh.playList!)
             if (p.playListName != null && p.playListName!.isNotEmpty)
-              p.playListName!: p
+              p.playListName!: p,
         };
         await box.clear();
         await box.putAll(putMap);

@@ -334,9 +334,7 @@ class _WelcomePageState extends ConsumerState<WelcomePage>
                                                   in thisList.musicList ?? []) {
                                                 final v = m.videoMd5 ?? "";
                                                 if (v.startsWith("http://") ||
-                                                    v.startsWith(
-                                                      "https://",
-                                                    )) {
+                                                    v.startsWith("https://")) {
                                                   urlPollutedCount++;
                                                 }
                                               }

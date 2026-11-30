@@ -65,7 +65,9 @@
 			</dict>
 		</array>
 		<!-- 后台音频 / 后台处理 -->
-		<key>UIBackgroundModes</key>
+		<key>NSLocalNetworkUsageDescription</key>
+	<string>用于发现同一局域网内的设备并直连同步歌单文件</string>
+	<key>UIBackgroundModes</key>
 		<array>
 			<string>audio</string>
 			<string>processing</string>

@@ -5,7 +5,7 @@ nextTypeId: 3
 types:
   GatewaySetting:
     typeId: 0
-    nextIndex: 8
+    nextIndex: 10
     fields:
       id:
         index: 0
@@ -23,6 +23,10 @@ types:
         index: 6
       deepLinkEnabled:
         index: 7
+      p2pEnabled:
+        index: 8
+      p2pDeviceId:
+        index: 9
   NoaPlayerV2PlayList:
     typeId: 1
     nextIndex: 3

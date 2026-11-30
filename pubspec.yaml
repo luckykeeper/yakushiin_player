@@ -45,6 +45,7 @@ dependencies:
   disable_battery_optimization: ^1.1.2
   flutter_local_notifications: ^22.3.0
   crypto: ^3.0.7
+  ffi: ^2.1.4
   
 
 # 锁定回退：path_provider_android 2.3.1 的 Pigeon 通道在 release 构建下
@@ -52,6 +53,11 @@ dependencies:
 # 上游修复后可移除此覆盖。
 dependency_overrides:
   path_provider_android: 2.2.19
+  # fork 已修复 AGP 9 / Gradle 9 兼容问题；不再使用本地 path 副本
+  disable_battery_optimization:
+    git:
+      url: https://github.com/luckykeeper/Disable-Battery-Optimizations.git
+      ref: master
 
 dev_dependencies:
   flutter_test:

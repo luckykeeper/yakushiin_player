@@ -25,13 +25,15 @@ class GatewaySettingAdapter extends TypeAdapter<GatewaySetting> {
       anime4kMode: fields[5] == null ? "off" : fields[5] as String,
       audioChannel: fields[6] == null ? "music" : fields[6] as String,
       deepLinkEnabled: fields[7] == null ? false : fields[7] as bool,
+      p2pEnabled: fields[8] == null ? false : fields[8] as bool,
+      p2pDeviceId: fields[9] == null ? '' : fields[9] as String,
     );
   }
 
   @override
   void write(BinaryWriter writer, GatewaySetting obj) {
     writer
-      ..writeByte(8)
+      ..writeByte(10)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -47,7 +49,11 @@ class GatewaySettingAdapter extends TypeAdapter<GatewaySetting> {
       ..writeByte(6)
       ..write(obj.audioChannel)
       ..writeByte(7)
-      ..write(obj.deepLinkEnabled);
+      ..write(obj.deepLinkEnabled)
+      ..writeByte(8)
+      ..write(obj.p2pEnabled)
+      ..writeByte(9)
+      ..write(obj.p2pDeviceId);
   }
 
   @override

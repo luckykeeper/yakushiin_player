@@ -18,6 +18,9 @@ on:
       - "v*"
   workflow_dispatch:
 
+env:
+  GOWORK: "off"
+
 jobs:
   build_windows:
     name: Windows
@@ -28,8 +31,19 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.47.2
+          flutter-version: 3.50.0
           cache: true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Go desktop core (Windows)
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = "1"
+          go build -buildmode=c-shared -ldflags="-s -w -checklinkname=0" -o noa_p2p.dll ./p2p/desktop
 
       - name: Get version from pubspec
         id: ver
@@ -43,6 +57,10 @@ jobs:
 
       - name: Build Windows
         run: flutter build windows --release
+
+      - name: Bundle Go desktop core
+        shell: pwsh
+        run: Copy-Item noa_p2p.dll build/windows/x64/runner/Release/
 
       - name: Package
         shell: pwsh
@@ -68,8 +86,24 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.47.2
+          flutter-version: 3.50.0
           cache: true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Go Android core
+        env:
+          CGO_LDFLAGS: -O2 -s -w -Wl,-z,max-page-size=16384
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          gomobile init
+          mkdir -p android/app/libs
+          gomobile bind -target=android -androidapi=24 -javapkg=site.luckykeeper.noap2p -ldflags="-checklinkname=0 -s -w" -o android/app/libs/noap2p.aar ./p2p/mobile
 
       - name: Setup signing (key.properties from Secrets)
         env:
@@ -110,11 +144,19 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.47.2
+          flutter-version: 3.50.0
+          cache: true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
           cache: true
 
       - name: Install build dependencies
         run: sudo apt-get update -y && sudo apt-get install -y ninja-build libgtk-3-dev libasound2-dev libayatana-appindicator3-dev libmpv-dev mpv libepoxy-dev
+
+      - name: Build Go desktop core (Linux)
+        run: CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-s -w -checklinkname=0" -o libnoa_p2p.so ./p2p/desktop
 
       - name: Get version from pubspec
         id: ver
@@ -125,6 +167,9 @@ jobs:
 
       - name: Build Linux
         run: flutter build linux --release
+
+      - name: Bundle Go desktop core
+        run: cp libnoa_p2p.so build/linux/x64/release/bundle/
 
       - name: Package
         run: tar -C build/linux/x64/release/bundle -czf "yakushiin_player-${{ steps.ver.outputs.version }}-linux-x64.tar.gz" .
@@ -144,8 +189,16 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.47.2
+          flutter-version: 3.50.0
           cache: true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Go desktop core (macOS)
+        run: CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-s -w -checklinkname=0" -o libnoa_p2p.dylib ./p2p/desktop
 
       - name: Get version from pubspec
         id: ver
@@ -156,6 +209,9 @@ jobs:
 
       - name: Build macOS
         run: flutter build macos --release
+
+      - name: Bundle Go desktop core
+        run: cp libnoa_p2p.dylib build/macos/Build/Products/Release/yakushiin_player.app/Contents/MacOS/
 
       - name: Package
         run: |
@@ -186,3 +242,4 @@ jobs:
         with:
           files: artifacts/*
           generate_release_notes: true
+

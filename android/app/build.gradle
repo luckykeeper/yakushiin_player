@@ -29,6 +29,11 @@ android {
         jvmTarget = JavaVersion.VERSION_17
     }
 
+    // AGP 9.3 + Java 17 下 lintVitalRelease 的 JavaDocParser 会崩溃，发布构建跳过 lint
+    lint {
+        checkReleaseBuilds = false
+    }
+
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "site.luckykeeper.yakushiin_player"
@@ -68,4 +73,5 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"
+    implementation(files("libs/noap2p.aar"))
 }

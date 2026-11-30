@@ -25,10 +25,7 @@ class MediaKitAudioHandler extends BaseAudioHandler {
   // 无需创建 Player
 
   @override
-  Future<void> customAction(
-    String name, [
-    Map<String, dynamic>? extras,
-  ]) async {
+  Future<void> customAction(String name, [Map<String, dynamic>? extras]) async {
     // vivo 等 OEM 的锁屏媒体卡片只对带 custom actions 的会话渲染进度条
     // （网易云/B站均如此），快进快退由页面回调执行相对 seek
     yakushiinLogger.i("AudioServcies => customAction:$name");
@@ -104,17 +101,7 @@ class MediaKitAudioHandler extends BaseAudioHandler {
     final isPlaying = playing ?? playbackState.value.playing;
     final controls = [
       MediaControl.skipToPrevious,
-      MediaControl.custom(
-        androidIcon: 'drawable/audio_service_fast_rewind',
-        label: 'Rewind',
-        name: 'rewind',
-      ),
       isPlaying ? MediaControl.pause : MediaControl.play,
-      MediaControl.custom(
-        androidIcon: 'drawable/audio_service_fast_forward',
-        label: 'Forward',
-        name: 'forward',
-      ),
       MediaControl.skipToNext,
       MediaControl.stop,
     ];
