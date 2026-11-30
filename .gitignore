@@ -52,6 +52,9 @@ app.*.map.json
 lib/model/weather_api_key.dart
 android/key.properties
 
+# Anime4K GLSL shaders（CI 构建时由 scripts/download_shaders.py 从 Anime4K 固定 commit 下载）
+/assets/shaders/
+
 # P2P v2 Go 原生构建产物（由 scripts/build_noa_p2p_* 生成，CI/本地构建产出，不入 git）
 /android/app/libs/
 /ios/Runner/Frameworks/
