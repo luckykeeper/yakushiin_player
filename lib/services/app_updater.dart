@@ -1,6 +1,7 @@
 // yakushiin_player
 // 版本检测与更新服务：检查 GitHub Release，按当前平台匹配安装包，支持代理前缀。
 
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -112,22 +113,40 @@ class AppUpdater {
     );
   }
 
+  /// 当前 CPU 架构标记的短名（x64 / arm64），用于匹配对应平台的更新包。
+  String get _archTag {
+    final abi = Abi.current();
+    switch (abi) {
+      case Abi.windowsArm64:
+      case Abi.androidArm64:
+      case Abi.macosArm64:
+      case Abi.linuxArm64:
+        return 'arm64';
+      case Abi.windowsX64:
+      case Abi.androidX64:
+      case Abi.macosX64:
+      case Abi.linuxX64:
+        return 'x64';
+      default:
+        return 'x64';
+    }
+  }
+
   bool _matchesCurrentPlatform(String name) {
     final lower = name.toLowerCase();
+    final arch = _archTag;
     if (Platform.isAndroid) {
       return lower.endsWith('-android.apk') ||
           (lower.contains('-android') && lower.endsWith('.apk'));
     }
     if (Platform.isWindows) {
-      return lower.contains('-windows') &&
-          (lower.endsWith('.zip') || lower.endsWith('.exe'));
+      return lower.contains('-windows-$arch') && lower.endsWith('.zip');
     }
     if (Platform.isMacOS) {
-      return lower.contains('-macos') && lower.endsWith('.zip');
+      return lower.contains('-macos-$arch') && lower.endsWith('.zip');
     }
     if (Platform.isLinux) {
-      return lower.contains('-linux') &&
-          (lower.endsWith('.tar.gz') || lower.endsWith('.zip'));
+      return lower.contains('-linux-$arch') && lower.endsWith('.tar.gz');
     }
     return false;
   }

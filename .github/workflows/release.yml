@@ -1,5 +1,5 @@
 # YakushiinPlayer 自动发版
-# 触发：推送 v* 标签（如 v1.0.2）→ 构建 Windows/Android/Linux/macOS → 自动创建 GitHub Release 并附产物
+# 触发：推送 v* 标签（如 v1.0.2）→ 构建 Windows/Android/Linux/macOS（PC 三端含 x64/arm64）→ 自动创建 GitHub Release 并附产物
 # 手动触发：workflow_dispatch（只构建，不发版）
 #
 # Android 签名说明：
@@ -9,6 +9,7 @@
 #   未配置 Secret 时回退 debug 签名（仅供测试）
 #
 # 说明：iOS 需要 Apple 开发者账号签名，不在本工作流范围；Web 未启用。
+# Anime4K shaders 不入 git，构建时由 scripts/download_shaders.py 从固定 commit 下载。
 
 name: Release
 
@@ -23,8 +24,18 @@ env:
 
 jobs:
   build_windows:
-    name: Windows
-    runs-on: windows-latest
+    name: Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            build_dir: build/windows/x64/runner/Release
+          - arch: arm64
+            runner: windows-11-arm
+            build_dir: build/windows/arm64/runner/Release
     steps:
       - uses: actions/checkout@v4
 
@@ -36,20 +47,47 @@ jobs:
         run: python scripts/download_shaders.py
 
       - uses: subosito/flutter-action@v2
+        if: matrix.arch == 'x64'
         with:
           channel: stable
           flutter-version: 3.50.0
           cache: true
+
+      # Flutter 官方不发布 Windows arm64 预编译 SDK，flutter-action 无法解析版本；改用 git clone。
+      - name: Install Flutter SDK (Windows arm64 via git)
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch 3.50.0 https://github.com/flutter/flutter.git "$env:RUNNER_TEMP\flutter"
+          "$env:RUNNER_TEMP\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Build Go desktop core (Windows)
+      # windows-11-arm runner 自带 gcc 是 x64 的，无法编译 arm64 cgo；改用 llvm-mingw aarch64 工具链。
+      - name: Install llvm-mingw (Windows arm64)
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          $ver = "20261117"
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$ver/llvm-mingw-$ver-ucrt-aarch64.zip"
+          $zip = "$env:RUNNER_TEMP\llvm-mingw.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\llvm-mingw" -Force
+          $bin = (Get-ChildItem "$env:RUNNER_TEMP\llvm-mingw" -Directory | Select-Object -First 1).FullName
+          "LLVM_MINGW_BIN=$bin\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$bin\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Build Go desktop core (Windows ${{ matrix.arch }})
         shell: pwsh
         run: |
           $env:CGO_ENABLED = "1"
+          if ("${{ matrix.arch }}" -eq "arm64") {
+            $env:CC = "$env:LLVM_MINGW_BIN\aarch64-w64-mingw32-clang.exe"
+            $env:CXX = "$env:LLVM_MINGW_BIN\aarch64-w64-mingw32-clang++.exe"
+          }
           go build -buildmode=c-shared -ldflags="-s -w -checklinkname=0" -o noa_p2p.dll ./p2p/desktop
 
       - name: Get version from pubspec
@@ -62,21 +100,58 @@ jobs:
       - name: Pub get
         run: flutter pub get
 
-      - name: Build Windows
+      # media_kit 的 CMake 会下载 x86_64 的 libmpv 与 ANGLE 并链接其导入库（media-kit/media-kit#867）。
+      # 预置 libmpv/ANGLE 目录为 ARM64 版本，使其跳过下载解压并使用 ARM64 导入库链接。
+      - name: Prepare ARM64 native libraries (libmpv & ANGLE)
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          $sevenZip = "C:\Program Files\7-Zip\7z.exe"
+          if (-not (Test-Path $sevenZip)) { choco install 7zip --no-progress -y; $sevenZip = "C:\Program Files\7-Zip\7z.exe" }
+
+          # libmpv (aarch64)
+          $mpvUrl = "https://github.com/media-kit/libmpv-win32-video-cmake/releases/download/20241021/mpv-dev-aarch64-20241021-git-0f78584.7z"
+          $mpvArchive = Join-Path $env:RUNNER_TEMP "mpv-dev-aarch64.7z"
+          $mpvExtract = Join-Path $env:RUNNER_TEMP "mpv-arm64"
+          Invoke-WebRequest -Uri $mpvUrl -OutFile $mpvArchive
+          New-Item -ItemType Directory -Force -Path $mpvExtract | Out-Null
+          & $sevenZip x -y $mpvArchive "-o$mpvExtract"
+          $mpvDest = "build/windows/arm64/libmpv"
+          New-Item -ItemType Directory -Force -Path $mpvDest | Out-Null
+          Copy-Item -Force "$mpvExtract\libmpv-2.dll" $mpvDest
+          Copy-Item -Force "$mpvExtract\libmpv.dll.a" $mpvDest
+          Copy-Item -Recurse -Force "$mpvExtract\include\mpv" "$mpvDest\include"
+
+          # ANGLE (aarch64)：提供 libEGL/libGLESv2 的 ARM64 导入库与头文件
+          $angleUrl = "https://github.com/talynone/flutter-windows-ANGLE-OpenGL-ES/releases/download/v1.0.1/ANGLE_WINARM64.7z"
+          $angleArchive = Join-Path $env:RUNNER_TEMP "ANGLE_WINARM64.7z"
+          $angleDest = "build/windows/arm64/ANGLE"
+          Invoke-WebRequest -Uri $angleUrl -OutFile $angleArchive
+          New-Item -ItemType Directory -Force -Path $angleDest | Out-Null
+          & $sevenZip x -y $angleArchive "-o$angleDest"
+
+      - name: Build Windows ${{ matrix.arch }}
         run: flutter build windows --release
+
+      # 兜底：确保产物中的 libmpv-2.dll 为 ARM64（media-kit 尚未原生支持 Windows ARM64）
+      - name: Patch bundled libmpv with ARM64 build
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          Copy-Item -Force "$env:RUNNER_TEMP\mpv-arm64\libmpv-2.dll" "${{ matrix.build_dir }}\libmpv-2.dll"
 
       - name: Bundle Go desktop core
         shell: pwsh
-        run: Copy-Item noa_p2p.dll build/windows/x64/runner/Release/
+        run: Copy-Item noa_p2p.dll "${{ matrix.build_dir }}/"
 
       - name: Package
         shell: pwsh
-        run: Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath "yakushiin_player-${{ steps.ver.outputs.version }}-windows-x64.zip"
+        run: Compress-Archive -Path "${{ matrix.build_dir }}/*" -DestinationPath "yakushiin_player-${{ steps.ver.outputs.version }}-windows-${{ matrix.arch }}.zip"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: windows
-          path: yakushiin_player-*-windows-x64.zip
+          name: windows-${{ matrix.arch }}
+          path: yakushiin_player-*-windows-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   build_android:
@@ -150,8 +225,18 @@ jobs:
           if-no-files-found: error
 
   build_linux:
-    name: Linux
-    runs-on: ubuntu-latest
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+            build_dir: build/linux/x64/release/bundle
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            build_dir: build/linux/arm64/release/bundle
     steps:
       - uses: actions/checkout@v4
 
@@ -163,10 +248,18 @@ jobs:
         run: python scripts/download_shaders.py
 
       - uses: subosito/flutter-action@v2
+        if: matrix.arch == 'x64'
         with:
           channel: stable
           flutter-version: 3.50.0
           cache: true
+
+      # Flutter 官方不发布 Linux arm64 预编译 SDK，flutter-action 无法解析版本；改用 git clone。
+      - name: Install Flutter SDK (Linux arm64 via git)
+        if: matrix.arch == 'arm64'
+        run: |
+          git clone --depth 1 --branch 3.50.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
       - uses: actions/setup-go@v5
         with:
@@ -176,7 +269,7 @@ jobs:
       - name: Install build dependencies
         run: sudo apt-get update -y && sudo apt-get install -y ninja-build libgtk-3-dev libasound2-dev libayatana-appindicator3-dev libmpv-dev mpv libepoxy-dev
 
-      - name: Build Go desktop core (Linux)
+      - name: Build Go desktop core (Linux ${{ matrix.arch }})
         run: CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-s -w -checklinkname=0" -o libnoa_p2p.so ./p2p/desktop
 
       - name: Get version from pubspec
@@ -188,28 +281,34 @@ jobs:
 
       - name: Relax deprecated warnings to non-fatal
         run: |
-          # 第三方插件 tray_manager 使用已弃用的 app_indicator_new，
-          # -Werror 会把 deprecation 警告升级为编译错误；降级为普通警告。
           sed -i 's/-Werror/-Wno-error=deprecated-declarations/g' linux/CMakeLists.txt
 
-      - name: Build Linux
+      - name: Build Linux ${{ matrix.arch }}
         run: flutter build linux --release
 
       - name: Bundle Go desktop core
-        run: cp libnoa_p2p.so build/linux/x64/release/bundle/
+        run: cp libnoa_p2p.so "${{ matrix.build_dir }}/"
 
       - name: Package
-        run: tar -C build/linux/x64/release/bundle -czf "yakushiin_player-${{ steps.ver.outputs.version }}-linux-x64.tar.gz" .
+        run: tar -C "${{ matrix.build_dir }}" -czf "yakushiin_player-${{ steps.ver.outputs.version }}-linux-${{ matrix.arch }}.tar.gz" .
 
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
-          path: yakushiin_player-*-linux-x64.tar.gz
+          name: linux-${{ matrix.arch }}
+          path: yakushiin_player-*-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
   build_macos:
-    name: macOS
-    runs-on: macos-latest
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -231,7 +330,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build Go desktop core (macOS)
+      - name: Build Go desktop core (macOS ${{ matrix.arch }})
         run: CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-s -w -checklinkname=0" -o libnoa_p2p.dylib ./p2p/desktop
 
       - name: Get version from pubspec
@@ -241,7 +340,7 @@ jobs:
       - name: Pub get
         run: flutter pub get
 
-      - name: Build macOS
+      - name: Build macOS ${{ matrix.arch }}
         run: flutter build macos --release
 
       - name: Bundle Go desktop core
@@ -250,12 +349,12 @@ jobs:
       - name: Package
         run: |
           cd build/macos/Build/Products/Release
-          zip -r -y "$GITHUB_WORKSPACE/yakushiin_player-${{ steps.ver.outputs.version }}-macos.zip" *.app
+          zip -r -y "$GITHUB_WORKSPACE/yakushiin_player-${{ steps.ver.outputs.version }}-macos-${{ matrix.arch }}.zip" *.app
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
-          path: yakushiin_player-*-macos.zip
+          name: macos-${{ matrix.arch }}
+          path: yakushiin_player-*-macos-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   release:
@@ -276,4 +375,3 @@ jobs:
         with:
           files: artifacts/*
           generate_release_notes: true
-
