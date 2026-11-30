@@ -17,6 +17,8 @@ import 'package:yakushiin_player/model/yakushiin_background_player.dart';
 import 'package:yakushiin_player/model/yakushiin_deeplink.dart';
 import 'package:yakushiin_player/model/yakushiin_logger.dart';
 import 'package:yakushiin_player/services/noa_p2p_bridge.dart';
+import 'package:yakushiin_player/services/app_updater.dart';
+import 'package:yakushiin_player/subfunction/launch_url.dart';
 import 'package:yakushiin_player/theme/font.dart';
 import 'package:yakushiin_player/yakushiin_widgets/custom_switch_with_description.dart';
 import 'package:yakushiin_player/yakushiin_widgets/p2p_status_table.dart';
@@ -34,6 +36,8 @@ class _SettingsPageState extends State<SettingsPage> {
   TextEditingController gatewayTokenController = TextEditingController();
   TextEditingController weatherApiTokenController = TextEditingController();
   TextEditingController p2pDeviceIdController = TextEditingController();
+  TextEditingController updaterProxyPrefixController = TextEditingController();
+  bool updaterChecking = false;
   bool tvMode = false;
   String anime4kMode = "off";
   String audioChannel = audioChannelMusic;
@@ -78,6 +82,7 @@ class _SettingsPageState extends State<SettingsPage> {
     gatewayTokenController.dispose();
     weatherApiTokenController.dispose();
     p2pDeviceIdController.dispose();
+    updaterProxyPrefixController.dispose();
     _p2pTimer?.cancel();
     super.dispose();
   }
@@ -88,6 +93,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
     Timer(Duration(milliseconds: 1), () async {
       try {
+        final savedProxyPrefix = await AppUpdater.instance.getProxyPrefix();
         setState(() {
           gatewayAddressController.text =
               yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
@@ -136,6 +142,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ?.p2pDeviceId ??
               "";
           p2pDeviceIdController.text = p2pDeviceId;
+          updaterProxyPrefixController.text = savedProxyPrefix;
         });
       } catch (e) {
         yakushiinLogger.e("initState 拉取网关配置失败或尚未配置过网关信息！异常信息：$e");
@@ -146,6 +153,106 @@ class _SettingsPageState extends State<SettingsPage> {
       if (!mounted) return;
       setState(() => _p2pStatus = status);
     });
+  }
+
+  Future<void> _checkForUpdate() async {
+    if (updaterChecking) return;
+    setState(() => updaterChecking = true);
+    final prefix = updaterProxyPrefixController.text.trim();
+    await AppUpdater.instance.setProxyPrefix(prefix);
+    try {
+      final info = await AppUpdater.instance.checkLatest(prefix: prefix);
+      if (!mounted) return;
+      if (!AppUpdater.instance.isNewer(info.version, appVersion)) {
+        BotToast.showSimpleNotification(title: "已是最新版本（$appVersion）");
+        return;
+      }
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder:
+            (ctx) => AlertDialog(
+              title: Text("发现新版本 ${info.version}", style: styleFontSimkaiBold),
+              content: SingleChildScrollView(
+                child: Text(
+                  "当前版本：$appVersion\n最新版本：${info.version}\n\n${info.notes}",
+                  style: styleFontSimkai,
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: Text("取消", style: styleFontSimkai),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: Text("立即更新", style: styleFontSimkai),
+                ),
+              ],
+            ),
+      );
+      if (confirmed != true || !mounted) return;
+      if (!info.hasAsset) {
+        await launchUrlWithBrowser(info.pageUrl);
+        return;
+      }
+      final dir = yakushiinRuntimeEnvironment.appCacheDirectory;
+      final downloadDir = Directory(
+        '${dir.path}${Platform.pathSeparator}updater',
+      );
+      BotToast.showSimpleNotification(title: "正在下载更新包…");
+      final path = await AppUpdater.instance.download(info, downloadDir);
+      if (yakushiinRuntimeEnvironment.isDesktopPlatform) {
+        final appDir = File(Platform.resolvedExecutable).parent.path;
+        await AppUpdater.instance.install(path, targetDir: appDir);
+        // 更新脚本已启动，退出主程序让脚本替换文件并重启
+        exit(0);
+      }
+      await AppUpdater.instance.install(path);
+    } catch (e) {
+      yakushiinLogger.e("检查更新失败: $e");
+      if (mounted) {
+        BotToast.showSimpleNotification(title: "检查更新失败：$e");
+      }
+    } finally {
+      if (mounted) setState(() => updaterChecking = false);
+    }
+  }
+
+  Widget _updateSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text("版本更新", style: styleFontSimkaiBold),
+        const SizedBox(height: 6),
+        TextField(
+          controller: updaterProxyPrefixController,
+          style: styleFontSimkai,
+          contextMenuBuilder: _simkaiContextMenu,
+          decoration: const InputDecoration(
+            labelText: "代理前缀",
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 8),
+        ElevatedButton(
+          onPressed: updaterChecking ? null : _checkForUpdate,
+          child: Text(
+            updaterChecking ? "正在检查…" : "检查更新（当前 $appVersion）",
+            style: styleFontSimkai,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 输入框长按菜单（剪切/复制/粘贴/全选）统一使用楷体
+  Widget _simkaiContextMenu(BuildContext context, EditableTextState state) {
+    return DefaultTextStyle(
+      style: const TextStyle(fontFamily: fontSimkaiFamily),
+      child: AdaptiveTextSelectionToolbar.editableText(
+        editableTextState: state,
+      ),
+    );
   }
 
   String _p2pStatusText() {
@@ -210,6 +317,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               const Divider(),
               systemInfoBar,
+              const Divider(),
               Form(
                 key: _formKey,
                 autovalidateMode: AutovalidateMode.onUserInteraction,
@@ -217,6 +325,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   children: [
                     TextFormField(
                       controller: gatewayAddressController,
+                      style: styleFontSimkai,
+                      contextMenuBuilder: _simkaiContextMenu,
                       decoration: InputDecoration(
                         labelText: "网关地址",
                         labelStyle: styleFontSimkai,
@@ -232,6 +342,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     TextFormField(
                       controller: gatewayTokenController,
+                      style: styleFontSimkai,
+                      contextMenuBuilder: _simkaiContextMenu,
                       decoration: InputDecoration(
                         labelText: "Token",
                         labelStyle: styleFontSimkai,
@@ -248,6 +360,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     TextFormField(
                       controller: weatherApiTokenController,
+                      style: styleFontSimkai,
+                      contextMenuBuilder: _simkaiContextMenu,
                       decoration: InputDecoration(
                         labelText: "天气服务 API Key",
                         labelStyle: styleFontSimkai,
@@ -402,6 +516,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     TextField(
                       controller: p2pDeviceIdController,
+                      style: styleFontSimkai,
+                      contextMenuBuilder: _simkaiContextMenu,
                       decoration: const InputDecoration(
                         labelText: "设备名称（友好名称）",
                         hintText: "如 客厅电脑、手机；留空默认使用设备 ID",
@@ -566,6 +682,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
               ),
+              const Divider(),
+              _updateSection(),
             ],
           ),
         ],

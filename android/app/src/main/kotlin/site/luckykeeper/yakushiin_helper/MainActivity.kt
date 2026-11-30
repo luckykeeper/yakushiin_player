@@ -1,10 +1,14 @@
 package site.luckykeeper.yakushiin_player
 
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : AudioServiceActivity() {
     companion object {
@@ -13,6 +17,7 @@ class MainActivity : AudioServiceActivity() {
         private const val DEEP_LINK_ALIAS =
             "site.luckykeeper.yakushiin_player.DeepLinkAlias"
         private const val P2P_CHANNEL = "noaHandler/p2p"
+        private const val UPDATER_CHANNEL = "yakushiin/updater"
         private var p2pCore: site.luckykeeper.noap2p.mobile.Core? = null
     }
 
@@ -77,6 +82,42 @@ class MainActivity : AudioServiceActivity() {
                 }
             } catch (e: Exception) {
                 result.error("P2P_ERROR", e.message, null)
+            }
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            UPDATER_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "installApk" -> {
+                        val path = (call.arguments as? Map<*, *>)?.get("path") as? String
+                        if (path.isNullOrBlank()) {
+                            result.error("UPDATE_ERROR", "APK 路径为空", null)
+                            return@setMethodCallHandler
+                        }
+                        val apk = File(path)
+                        if (!apk.exists()) {
+                            result.error("UPDATE_ERROR", "APK 文件不存在", null)
+                            return@setMethodCallHandler
+                        }
+                        val uri = FileProvider.getUriForFile(
+                            this,
+                            "${packageName}.fileprovider",
+                            apk
+                        )
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("UPDATE_ERROR", e.message, null)
             }
         }
     }
