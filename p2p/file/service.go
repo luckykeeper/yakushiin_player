@@ -15,12 +15,19 @@ import (
 	"sync"
 	"time"
 
+	"noaHandler/p2p/framing"
 	"noaHandler/p2p/protocol"
 	"noaHandler/p2p/session"
 )
 
-// ChunkSize 取 16KiB，兼顾 UDP 数据报大小与 TCP 复用
-const ChunkSize = 16 * 1024
+// ChunkSize 是 UDP 打洞链路的分块大小（受数据报 MTU 限制，保持小值）。
+// TCP/QUIC/relay 是流，使用 StreamChunkSize 大块以减少往返次数。
+const (
+	ChunkSize       = 16 * 1024
+	StreamChunkSize = 512 * 1024
+	// PipelineWindow 是流水线窗口：一次在途的请求数，重叠多块 RTT。
+	PipelineWindow = 8
+)
 
 // Service 在 ICE 直连上提供/请求 MD5 文件
 type Service struct {
@@ -134,8 +141,9 @@ func (s *Service) Serve(conn *session.Connection, onAuthenticated func(string)) 
 			if length <= 0 || req.Offset+length > info.Size() {
 				length = info.Size() - req.Offset
 			}
-			if length > ChunkSize {
-				length = ChunkSize
+			// 上限以帧协议为准，不再硬限制为 UDP 的小块；流链路可用大块。
+			if length > framing.MaxFrameSize {
+				length = framing.MaxFrameSize
 			}
 			payload := make([]byte, length)
 			_, err = file.ReadAt(payload, req.Offset)
@@ -152,9 +160,18 @@ func (s *Service) Serve(conn *session.Connection, onAuthenticated func(string)) 
 	}
 }
 
-// Request 从对端请求文件，校验 MD5 后原子落入 destDir/<md5>
-func (s *Service) Request(conn *session.Connection, fileMD5, destDir string) (string, error) {
-	_ = conn.SetDeadline(time.Now().Add(90 * time.Second))
+// Request 从对端请求文件，校验 MD5 后原子落入 destDir/<md5>。
+// chunkSize 为本链路分块大小：流链路用大块、UDP 打洞用小块。
+// 使用流水线：一次在途 PipelineWindow 个请求，重叠多块 RTT，显著提升大文件吞吐。
+func (s *Service) Request(conn *session.Connection, fileMD5, destDir string, chunkSize int) (string, error) {
+	if chunkSize <= 0 {
+		chunkSize = StreamChunkSize
+	}
+	if chunkSize > StreamChunkSize {
+		chunkSize = StreamChunkSize
+	}
+	// 大文件（几百 MB）传输可能持续数分钟，给足 deadline 并按批刷新。
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
 	defer func() { _ = conn.SetDeadline(time.Time{}) }()
 	frame, err := conn.Receive()
 	if err != nil {
@@ -179,51 +196,84 @@ func (s *Service) Request(conn *session.Connection, fileMD5, destDir string) (st
 		return "", err
 	}
 	tmpPath := tmp.Name()
+	committed := false
 	defer func() {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
 	}()
 
 	hash := md5.New()
 	totalSize := int64(-1)
 	var offset int64
 	for totalSize < 0 || offset < totalSize {
-		_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
-		if err := conn.Send(protocol.FileRequest{
-			Type: protocol.TypeFileRequest, MD5: fileMD5, Offset: offset, Length: ChunkSize,
-		}, nil); err != nil {
-			return "", err
-		}
-		frame, err := conn.Receive()
-		if err != nil {
-			return "", err
-		}
-		var resp protocol.FileResponse
-		if err := json.Unmarshal(frame.Header, &resp); err != nil {
-			return "", err
-		}
-		if resp.StatusCode != 200 {
-			return "", fmt.Errorf("对端返回错误 %d: %s", resp.StatusCode, resp.Message)
-		}
-		if resp.MD5 != fileMD5 || resp.Offset != offset || int64(len(frame.Payload)) != resp.Length {
-			return "", fmt.Errorf("文件响应不一致")
-		}
-		if resp.Length <= 0 || resp.Length > ChunkSize {
-			return "", fmt.Errorf("对端返回非法分片大小: %d", resp.Length)
-		}
+		// 一批在途请求数；首批只发 1 个以先获知 totalSize 并预分配。
+		window := PipelineWindow
 		if totalSize < 0 {
-			totalSize = resp.TotalSize
+			window = 1
 		}
-		if totalSize > 2*1024*1024*1024 {
-			return "", fmt.Errorf("文件过大")
+		type pending struct {
+			offset int64
+			length int64
 		}
-		if _, err := tmp.Write(frame.Payload); err != nil {
-			return "", err
+		batch := make([]pending, 0, window)
+		for i := 0; i < window; i++ {
+			reqOff := offset + int64(i)*int64(chunkSize)
+			if totalSize >= 0 && reqOff >= totalSize {
+				break
+			}
+			length := int64(chunkSize)
+			if totalSize >= 0 && reqOff+length > totalSize {
+				length = totalSize - reqOff
+			}
+			if err := conn.Send(protocol.FileRequest{
+				Type: protocol.TypeFileRequest, MD5: fileMD5, Offset: reqOff, Length: length,
+			}, nil); err != nil {
+				return "", err
+			}
+			batch = append(batch, pending{offset: reqOff, length: length})
 		}
-		if _, err := hash.Write(frame.Payload); err != nil {
-			return "", err
+		if len(batch) == 0 {
+			break
 		}
-		offset += resp.Length
+		// 每批刷新 deadline；对端按请求顺序响应，逐帧读取并写入对应 offset。
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
+		for _, p := range batch {
+			frame, err := conn.Receive()
+			if err != nil {
+				return "", err
+			}
+			var resp protocol.FileResponse
+			if err := json.Unmarshal(frame.Header, &resp); err != nil {
+				return "", err
+			}
+			if resp.StatusCode != 200 {
+				return "", fmt.Errorf("对端返回错误 %d: %s", resp.StatusCode, resp.Message)
+			}
+			if resp.MD5 != fileMD5 || resp.Offset != p.offset || int64(len(frame.Payload)) != resp.Length {
+				return "", fmt.Errorf("文件响应不一致: want offset=%d len=%d got offset=%d len=%d", p.offset, p.length, resp.Offset, resp.Length)
+			}
+			if resp.Length <= 0 || resp.Length > int64(framing.MaxFrameSize) {
+				return "", fmt.Errorf("对端返回非法分片大小: %d", resp.Length)
+			}
+			if totalSize < 0 {
+				totalSize = resp.TotalSize
+				if totalSize < 0 || totalSize > 4*1024*1024*1024 {
+					return "", fmt.Errorf("文件大小非法: %d", totalSize)
+				}
+				if err := tmp.Truncate(totalSize); err != nil {
+					return "", err
+				}
+			}
+			if _, err := tmp.WriteAt(frame.Payload, resp.Offset); err != nil {
+				return "", err
+			}
+			if _, err := hash.Write(frame.Payload); err != nil {
+				return "", err
+			}
+			offset = resp.Offset + resp.Length
+		}
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(fileMD5) {
 		return "", fmt.Errorf("文件 MD5 校验失败")
@@ -239,5 +289,11 @@ func (s *Service) Request(conn *session.Connection, fileMD5, destDir string) (st
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		return "", err
 	}
+	committed = true
 	return finalPath, nil
+}
+
+// RequestLegacy 使用 UDP 链路的小分块（兼容旧调用）。
+func (s *Service) RequestLegacy(conn *session.Connection, fileMD5, destDir string) (string, error) {
+	return s.Request(conn, fileMD5, destDir, ChunkSize)
 }

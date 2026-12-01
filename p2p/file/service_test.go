@@ -33,7 +33,7 @@ func TestServeAndRequestFile(t *testing.T) {
 
 	destDir := filepath.Join(dir, "received")
 	clientService := NewService("test-token", "device-B")
-	gotPath, err := clientService.Request(session.NewConnection(clientSide, clientSide, clientSide.Close), fileMD5, destDir)
+	gotPath, err := clientService.Request(session.NewConnection(clientSide, clientSide, clientSide.Close), fileMD5, destDir, StreamChunkSize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestServeKeepsConnectionForMultipleFiles(t *testing.T) {
 	for _, content := range [][]byte{contentA, contentB} {
 		sum := md5.Sum(content)
 		hash := hex.EncodeToString(sum[:])
-		path, err := clientService.Request(clientConn, hash, dir)
+		path, err := clientService.Request(clientConn, hash, dir, StreamChunkSize)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +101,7 @@ func TestRequestRejectsWrongToken(t *testing.T) {
 		_ = service.Serve(session.NewConnection(serverSide, serverSide, serverSide.Close), nil)
 	}()
 	clientService := NewService("wrong-token", "B")
-	if _, err := clientService.Request(session.NewConnection(clientSide, clientSide, clientSide.Close), fileMD5, dir); err == nil {
+	if _, err := clientService.Request(session.NewConnection(clientSide, clientSide, clientSide.Close), fileMD5, dir, StreamChunkSize); err == nil {
 		t.Fatal("错误 token 应认证失败")
 	}
 }

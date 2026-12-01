@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"noaHandler/p2p/file"
 	"noaHandler/p2p/identity"
 	"noaHandler/p2p/protocol"
 	"noaHandler/p2p/relay"
@@ -650,7 +651,7 @@ func (m *Manager) RequestFileViaRelay(fileMD5, destDir string) (string, error) {
 			lastErr = err
 			continue
 		}
-		path, err := svc.Request(conn, fileMD5, destDir)
+		path, err := svc.Request(conn, fileMD5, destDir, file.StreamChunkSize)
 		if err == nil {
 			return path, nil
 		}

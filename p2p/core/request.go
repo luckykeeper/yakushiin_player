@@ -3,6 +3,8 @@ package core
 import (
 	"fmt"
 	"strings"
+
+	"noaHandler/p2p/file"
 )
 
 type requestConnector interface {
@@ -121,7 +123,12 @@ func (m *Manager) RequestFile(fileMD5, destDir string) (string, error) {
 	m.mu.Lock()
 	m.lastRequestKind = kindString(link.kind)
 	m.mu.Unlock()
-	path, err := svc.Request(link.framed, fileMD5, destDir)
+	// UDP 打洞链路底层是数据报，分块必须小；TCP/QUIC/relay 是流，用大块减少往返。
+	chunkSize := file.StreamChunkSize
+	if link.kind == connKindUDPPunch {
+		chunkSize = file.ChunkSize
+	}
+	path, err := svc.Request(link.framed, fileMD5, destDir, chunkSize)
 	if err != nil {
 		if link.kind != connKindRelay {
 			m.dropLink(link)
