@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:yakushiin_player/model/yakushiin_logger.dart';
 
-/// 当前版本（与 pubspec.yaml version 保持一致：1.0.5+6）
+/// 当前版本（与 pubspec.yaml version 保持一致：1.0.6+7）
 const String appVersion = '1.0.6+7';
 
 /// GitHub 仓库（来自 git remote origin）
@@ -241,14 +241,17 @@ class AppUpdater {
     final script = File('${temp.path}${Platform.pathSeparator}$fileName');
     await script.writeAsString(content);
     if (Platform.isWindows) {
-      await Process.start('powershell', [
-        '-NoProfile',
-        '-WindowStyle',
-        'Hidden',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        script.path,
+      // 用 cmd /c start 启动，确保更新脚本脱离父进程；
+      // 直接 Process.start(powershell, detached) 在父进程 exit(0) 时可能被连带终止。
+      final psArgs =
+          '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${script.path}"';
+      await Process.start('cmd', [
+        '/c',
+        'start',
+        '',
+        '/b',
+        'powershell.exe',
+        psArgs,
       ], mode: ProcessStartMode.detached);
     } else {
       await Process.start('sh', [script.path], mode: ProcessStartMode.detached);
@@ -264,19 +267,41 @@ class AppUpdater {
       RegExp(r'\.exe$', caseSensitive: false),
       '',
     );
+    final logFile =
+        '${Directory.systemTemp.path}${Platform.pathSeparator}yakushiin_update.log';
     final script = '''
 \$ErrorActionPreference = "Stop"
-\$pkg = "$package"
-\$app = "$app"
-\$exeName = "$exeName"
-while (Get-Process -Name "$procName" -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 1 }
-\$stage = Join-Path \$env:TEMP "yakushiin_update_stage"
-if (Test-Path \$stage) { Remove-Item -Recurse -Force \$stage }
-Expand-Archive -Force -Path \$pkg -DestinationPath \$stage
-\$top = Get-ChildItem -Directory \$stage
-if (\$top.Count -eq 1 -and -not (Get-ChildItem -File \$stage)) { \$src = \$top[0].FullName } else { \$src = \$stage }
-Copy-Item -Force -Recurse (Join-Path \$src "*") \$app
-Start-Process -FilePath (Join-Path \$app \$exeName)
+\$log = "$logFile"
+function Log(\$m) { Add-Content -Path \$log -Value "\$(Get-Date -Format o) \$m" -Encoding UTF8 }
+try {
+  Log "update started"
+  \$pkg = "$package"
+  \$app = "$app"
+  \$exeName = "$exeName"
+  while (Get-Process -Name "$procName" -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 1 }
+  Log "old process exited"
+  \$stage = Join-Path \$env:TEMP "yakushiin_update_stage"
+  if (Test-Path \$stage) { Remove-Item -Recurse -Force \$stage }
+  Expand-Archive -Force -Path \$pkg -DestinationPath \$stage
+  \$top = Get-ChildItem -Directory \$stage
+  if (\$top.Count -eq 1 -and -not (Get-ChildItem -File \$stage)) { \$src = \$top[0].FullName } else { \$src = \$stage }
+  # 顶层程序文件（exe/dll）逐个覆盖；data 目录用 robocopy /MIR 镜像同步其内部文件
+  # （Copy-Item 对已存在目录不会递归覆盖内部文件，导致 Dart 代码 flutter_assets 不更新）。
+  # 注意：不能对整个 \$app 用 /MIR，否则会删除 dataEngine/music 等用户数据。
+  Get-ChildItem -File \$src | ForEach-Object { Copy-Item -Force \$_.FullName (Join-Path \$app \$_.Name) }
+  \$srcData = Join-Path \$src "data"
+  if (Test-Path \$srcData) {
+    \$dstData = Join-Path \$app "data"
+    New-Item -ItemType Directory -Force -Path \$dstData | Out-Null
+    robocopy \$srcData \$dstData /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    if (\$LASTEXITCODE -ge 8) { throw "robocopy data failed with code \$LASTEXITCODE" }
+  }
+  Log "files updated (exe/dll + data mirrored)"
+  Start-Process -FilePath (Join-Path \$app \$exeName)
+  Log "new process started"
+} catch {
+  Log "ERROR: \$(\$_.Exception.Message)"
+}
 ''';
     await _launchUpdaterScript(script, 'yakushiin_windows_update.ps1');
   }
@@ -324,7 +349,17 @@ while pgrep -f "$exeName" >/dev/null 2>&1; do sleep 1; done
 STAGE="/tmp/yakushiin_update_stage"
 rm -rf "\$STAGE"; mkdir -p "\$STAGE"
 tar -xzf "\$PKG" -C "\$STAGE"
-cp -Rf "\$STAGE"/* "\$APP"/
+# 顶层文件直接覆盖；子目录（如 data）用 cp -R src/. dst/ 递归覆盖内部文件，
+# 否则 cp -R src dst 在 dst 已存在时不会替换内部旧文件（Dart 代码不更新）。
+for f in "\$STAGE"/*; do
+  if [ -d "\$f" ]; then
+    dname=\$(basename "\$f")
+    mkdir -p "\$APP/\$dname"
+    cp -Rf "\$f"/. "\$APP/\$dname"/
+  else
+    cp -f "\$f" "\$APP"/
+  fi
+done
 chmod +x "\$APP/$exeName" 2>/dev/null
 "\$APP/$exeName" >/dev/null 2>&1 &
 ''';
