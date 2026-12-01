@@ -48,6 +48,7 @@ type Status struct {
 	LastHolePunch   holepunch.Event       `json:"lastHolePunch"`
 	HolePunchEvents []holepunch.Event     `json:"holePunchEvents"`
 	LastRelayEvent  string                `json:"lastRelayEvent"`
+	RequestProgress file.RequestProgress  `json:"requestProgress"`
 	LastError       string                `json:"lastError"`
 }
 
@@ -377,7 +378,11 @@ func (m *Manager) StatusJSON() string {
 	status.LastHolePunch = m.lastHolePunch
 	status.HolePunchEvents = append([]holepunch.Event(nil), m.holePunchEvents...)
 	status.LastRelayEvent = m.lastRelayEvent
+	svc := m.fileSvc
 	m.mu.RUnlock()
+	if svc != nil {
+		status.RequestProgress = svc.Progress()
+	}
 	payload, err := json.Marshal(status)
 	if err != nil {
 		return `{"enabled":false,"peers":[]}`

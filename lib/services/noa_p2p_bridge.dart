@@ -77,6 +77,25 @@ class P2PHolePunchInfo {
 }
 
 /// 组网状态快照（播放器设置页/同步页展示）
+/// 一次 P2P 文件接收的进度快照（Go 核心轮询得到）
+class P2PRequestProgress {
+  final String md5;
+  final int received;
+  final int total;
+
+  const P2PRequestProgress({this.md5 = '', this.received = 0, this.total = 0});
+
+  factory P2PRequestProgress.fromJson(Map<String, dynamic> json) {
+    return P2PRequestProgress(
+      md5: (json['md5'] as String?) ?? '',
+      received: json['received'] is num ? (json['received'] as num).toInt() : 0,
+      total: json['total'] is num ? (json['total'] as num).toInt() : 0,
+    );
+  }
+
+  double? get fraction => total > 0 ? (received / total).clamp(0.0, 1.0) : null;
+}
+
 class P2PStatus {
   final bool enabled;
   final bool connected;
@@ -90,6 +109,7 @@ class P2PStatus {
   final P2PHolePunchInfo lastHolePunch;
   final List<P2PHolePunchInfo> holePunchEvents;
   final String lastRelayEvent;
+  final P2PRequestProgress requestProgress;
   final String lastError;
 
   const P2PStatus({
@@ -105,6 +125,7 @@ class P2PStatus {
     this.lastHolePunch = const P2PHolePunchInfo(),
     this.holePunchEvents = const [],
     this.lastRelayEvent = '',
+    this.requestProgress = const P2PRequestProgress(),
     this.lastError = '',
   });
 
@@ -149,6 +170,12 @@ class P2PStatus {
               .toList() ??
           const [],
       lastRelayEvent: (json['lastRelayEvent'] as String?) ?? '',
+      requestProgress:
+          json['requestProgress'] is Map
+              ? P2PRequestProgress.fromJson(
+                (json['requestProgress'] as Map).cast<String, dynamic>(),
+              )
+              : const P2PRequestProgress(),
       lastError: (json['lastError'] as String?) ?? '',
     );
   }
@@ -376,6 +403,30 @@ class NoaP2PBridge {
       return P2PStatus(lastError: _lastError);
     } finally {
       _statusBusy = false;
+    }
+  }
+
+  /// 轻量进度查询：只取 requestProgress，不与 status() 的 busy 锁冲突，
+  /// 供下载期间高频轮询显示进度条。
+  Future<P2PRequestProgress> progress() async {
+    if (!_started) return const P2PRequestProgress();
+    try {
+      final raw =
+          Platform.isAndroid || Platform.isIOS
+              ? await _channel
+                  .invokeMethod<String>('status')
+                  .timeout(const Duration(seconds: 3))
+              : _desktopStatus();
+      if (raw == null || raw.isEmpty) return const P2PRequestProgress();
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+      if (json['requestProgress'] is Map) {
+        return P2PRequestProgress.fromJson(
+          (json['requestProgress'] as Map).cast<String, dynamic>(),
+        );
+      }
+      return const P2PRequestProgress();
+    } catch (_) {
+      return const P2PRequestProgress();
     }
   }
 

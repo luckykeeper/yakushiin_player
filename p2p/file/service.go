@@ -35,6 +35,29 @@ type Service struct {
 	deviceID string
 	mu       sync.RWMutex
 	allowed  map[string]string
+	// progress 记录当前正在接收的文件进度，供 UI 轮询显示
+	progressMu sync.RWMutex
+	progress   RequestProgress
+}
+
+// RequestProgress 是一次文件接收的进度快照
+type RequestProgress struct {
+	MD5      string `json:"md5"`
+	Received int64  `json:"received"`
+	Total    int64  `json:"total"`
+}
+
+// Progress 返回当前接收进度（无接收时为 Total=0）
+func (s *Service) Progress() RequestProgress {
+	s.progressMu.RLock()
+	defer s.progressMu.RUnlock()
+	return s.progress
+}
+
+func (s *Service) setProgress(p RequestProgress) {
+	s.progressMu.Lock()
+	s.progress = p
+	s.progressMu.Unlock()
 }
 
 // NewService 创建文件服务；token 用于 HMAC 挑战，deviceID 仅用于响应标识
@@ -207,6 +230,9 @@ func (s *Service) Request(conn *session.Connection, fileMD5, destDir string, chu
 	hash := md5.New()
 	totalSize := int64(-1)
 	var offset int64
+	// 开始接收：初始化进度
+	s.setProgress(RequestProgress{MD5: fileMD5, Received: 0, Total: 0})
+	defer func() { s.setProgress(RequestProgress{}) }()
 	for totalSize < 0 || offset < totalSize {
 		// 一批在途请求数；首批只发 1 个以先获知 totalSize 并预分配。
 		window := PipelineWindow
@@ -273,6 +299,7 @@ func (s *Service) Request(conn *session.Connection, fileMD5, destDir string, chu
 				return "", err
 			}
 			offset = resp.Offset + resp.Length
+			s.setProgress(RequestProgress{MD5: fileMD5, Received: offset, Total: totalSize})
 		}
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(fileMD5) {

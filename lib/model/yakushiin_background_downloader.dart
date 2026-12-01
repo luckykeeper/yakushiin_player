@@ -365,9 +365,26 @@ class YakushiinBackgroundDownloader {
       } else if (!NoaP2PBridge.instance.started) {
         yakushiinLogger.w("下载文件:$url<=>>$md5 组网核心未启动，回落网关");
       } else {
+        // P2P 接收期间轮询 Go 进度，实时更新"当前歌曲下载进度"条。
+        Timer? progressTimer;
+        progressTimer = Timer.periodic(const Duration(milliseconds: 400), (
+          _,
+        ) async {
+          final prog = await NoaP2PBridge.instance.progress();
+          final fraction = prog.fraction;
+          if (fraction != null) {
+            _updateState(
+              progressNotifier.value.copyWith(downloadProgress: fraction),
+            );
+          }
+        });
         final p2pPath = await NoaP2PBridge.instance.requestFile(
           md5,
           yakushiinRuntimeEnvironment.cacheDir.path,
+        );
+        progressTimer.cancel();
+        _updateState(
+          progressNotifier.value.copyWith(clearDownloadProgress: true),
         );
         if (p2pPath == null) {
           yakushiinLogger.w(
