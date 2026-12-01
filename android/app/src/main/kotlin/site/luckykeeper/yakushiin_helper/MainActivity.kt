@@ -45,18 +45,24 @@ class MainActivity : AudioServiceActivity() {
             try {
                 when (call.method) {
                     "start" -> {
+                        // core.start 含网络初始化/STUN 探测，放到后台线程避免阻塞 UI thread。
                         val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
-                        p2pCore?.stop()
-                        val core = site.luckykeeper.noap2p.mobile.Core()
-                        core.start(
-                            args["token"] as? String ?: "",
-                            args["apiUrl"] as? String ?: "",
-                            args["deviceId"] as? String ?: "",
-                            args["deviceName"] as? String ?: "",
-                            args["musicDir"] as? String ?: ""
-                        )
-                        p2pCore = core
-                        result.success(true)
+                        val token = args["token"] as? String ?: ""
+                        val apiUrl = args["apiUrl"] as? String ?: ""
+                        val deviceId = args["deviceId"] as? String ?: ""
+                        val deviceName = args["deviceName"] as? String ?: ""
+                        val musicDir = args["musicDir"] as? String ?: ""
+                        Thread {
+                            try {
+                                p2pCore?.stop()
+                                val core = site.luckykeeper.noap2p.mobile.Core()
+                                core.start(token, apiUrl, deviceId, deviceName, musicDir)
+                                p2pCore = core
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("P2P_ERROR", e.message, null)
+                            }
+                        }.apply { isDaemon = true; name = "noa-p2p-start" }.start()
                     }
                     "setAllowedMD5s" -> {
                         val json = (call.arguments as? Map<*, *>)?.get("json") as? String ?: "[]"
@@ -64,13 +70,19 @@ class MainActivity : AudioServiceActivity() {
                         result.success(true)
                     }
                     "requestFile" -> {
+                        // 文件接收会阻塞几十秒（大文件），必须在后台线程执行，
+                        // 否则卡住 UI thread 触发 ANR。result 可跨线程回调。
                         val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
-                        result.success(
-                            p2pCore?.requestFile(
-                                args["md5"] as? String ?: "",
-                                args["destDir"] as? String ?: ""
-                            )
-                        )
+                        val md5 = args["md5"] as? String ?: ""
+                        val destDir = args["destDir"] as? String ?: ""
+                        val core = p2pCore
+                        Thread {
+                            try {
+                                result.success(core?.requestFile(md5, destDir))
+                            } catch (e: Exception) {
+                                result.error("P2P_ERROR", e.message, null)
+                            }
+                        }.apply { isDaemon = true; name = "noa-p2p-requestFile" }.start()
                     }
                     "status" -> result.success(p2pCore?.statusJSON() ?: "{\"enabled\":false}")
                     "stop" -> {
