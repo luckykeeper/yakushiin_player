@@ -10,7 +10,7 @@ import 'package:hive_ce/hive.dart';
 import 'package:yakushiin_player/model/yakushiin_logger.dart';
 
 /// 当前版本（与 pubspec.yaml version 保持一致：1.0.5+6）
-const String appVersion = '1.0.5+6';
+const String appVersion = '1.0.6+7';
 
 /// GitHub 仓库（来自 git remote origin）
 const String updaterRepo = 'luckykeeper/yakushiin_player';
