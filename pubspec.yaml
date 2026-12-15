@@ -1,7 +1,7 @@
 name: yakushiin_player
 description: "YakushiinPlayer By Luckykeeper"
 publish_to: 'none'
-version: 1.0.6+7
+version: 1.0.7+8
 
 environment:
 # dev_with: flutter 3.47.2 | vs2026
@@ -19,6 +19,7 @@ dependencies:
   flutter_riverpod: ^3.4.3
   flutter_smart_dialog: ^4.9.8+7
   logger: ^2.7.0
+  pinyin: ^3.3.0
   media_kit: ^1.2.6
   media_kit_libs_video: ^1.0.7
   media_kit_video: ^2.0.1

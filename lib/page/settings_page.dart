@@ -44,6 +44,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool deepLinkEnabled = false;
   bool p2pEnabled = false;
   String p2pDeviceId = '';
+  String debugLogLevelName = yakushiinDefaultLogLevelName;
   P2PStatus _p2pStatus = const P2PStatus();
   Timer? _p2pTimer;
   final GlobalKey _formKey = GlobalKey<FormState>();
@@ -94,7 +95,9 @@ class _SettingsPageState extends State<SettingsPage> {
     Timer(Duration(milliseconds: 1), () async {
       try {
         final savedProxyPrefix = await AppUpdater.instance.getProxyPrefix();
+        if (!mounted) return;
         setState(() {
+          debugLogLevelName = loadSavedLogLevelName();
           gatewayAddressController.text =
               yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
                   .getAt(0)
@@ -228,9 +231,11 @@ class _SettingsPageState extends State<SettingsPage> {
           controller: updaterProxyPrefixController,
           style: styleFontSimkai,
           contextMenuBuilder: _simkaiContextMenu,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: "代理前缀",
-            border: OutlineInputBorder(),
+            border: const OutlineInputBorder(),
+            helperText: "点击下方“保存网关数据到数据库”后生效；检查更新与下载更新包时使用",
+            helperStyle: styleFontSimkai,
           ),
         ),
         const SizedBox(height: 8),
@@ -429,6 +434,48 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ],
                     ),
+                    Row(
+                      children: [
+                        const Icon(Icons.bug_report_outlined),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text("播放页调试日志级别", style: styleFontSimkai),
+                              Text(
+                                "仅影响播放页运行日志区域的显示级别（默认 INFO），选择后立即生效并持久化；日志文件 yakushiinLogger.log 仍记录全量日志。",
+                                style: styleFontSimkai,
+                              ),
+                              DropdownButton<String>(
+                                value: yakushiinSelectableLogLevelNames
+                                        .contains(debugLogLevelName)
+                                    ? debugLogLevelName
+                                    : yakushiinDefaultLogLevelName,
+                                isExpanded: true,
+                                items: yakushiinSelectableLogLevelNames
+                                    .map(
+                                      (name) => DropdownMenuItem(
+                                        value: name,
+                                        child: Text(
+                                          name,
+                                          style: styleFontSimkai,
+                                        ),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (value) async {
+                                  final next =
+                                      value ?? yakushiinDefaultLogLevelName;
+                                  setState(() => debugLogLevelName = next);
+                                  await saveLogLevelName(next);
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                     if (!yakushiinRuntimeEnvironment.isDesktopPlatform) ...[
                       const Divider(),
                       Row(
@@ -566,6 +613,11 @@ class _SettingsPageState extends State<SettingsPage> {
                                       p2pDeviceId =
                                           p2pDeviceIdController.text.trim();
                                       try {
+                                        // 代理前缀随设置页保存按钮一起持久化
+                                        await AppUpdater.instance.setProxyPrefix(
+                                          updaterProxyPrefixController.text
+                                              .trim(),
+                                        );
                                         // 使用固定 key 的原子 put 覆盖，避免 clear+add
                                         // 窗口期内播放页读到空配置
                                         await yakushiinRuntimeEnvironment

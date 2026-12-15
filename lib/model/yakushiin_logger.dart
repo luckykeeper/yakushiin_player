@@ -35,9 +35,97 @@ var yakushiinLoggerInstance = YakushiinLogger();
 /// 内存日志缓冲（供播放页日志区域展示，最新在最上，限制最大行数防卡顿）
 var yakushiinLogBuffer = YakushiinLogBuffer();
 
+/// 播放页调试区可选的日志级别（从低到高）
+const List<String> yakushiinSelectableLogLevelNames = [
+  "DEBUG",
+  "INFO",
+  "WARNING",
+  "ERROR",
+];
+
+/// 播放页调试区默认日志级别
+const String yakushiinDefaultLogLevelName = "INFO";
+
+/// Hive 中保存调试区日志级别的 key
+const String logLevelSettingKey = "debug_log_level";
+
+/// 将配置/显示用的级别名称解析为 logger 的 [Level]（未知值回退 INFO）
+Level parseLogLevelName(String? raw) {
+  switch ((raw ?? "").trim().toUpperCase()) {
+    case "TRACE":
+    case "DEBUG":
+      return Level.debug;
+    case "INFO":
+      return Level.info;
+    case "WARN":
+    case "WARNING":
+      return Level.warning;
+    case "ERROR":
+    case "FATAL":
+    case "WTF":
+      return Level.error;
+    default:
+      return Level.info;
+  }
+}
+
+/// 将 [Level] 归一化为设置项/调试区显示用的名称
+String logLevelToName(Level level) {
+  if (level.value <= Level.debug.value) {
+    return "DEBUG";
+  }
+  if (level.value <= Level.info.value) {
+    return "INFO";
+  }
+  if (level.value <= Level.warning.value) {
+    return "WARNING";
+  }
+  return "ERROR";
+}
+
+/// 读取持久化的播放页调试区日志级别（读取失败回退 INFO）
+Level loadSavedLogLevel() {
+  try {
+    return parseLogLevelName(
+      yakushiinRuntimeEnvironment.dataEngineForAppSettings.get(
+        logLevelSettingKey,
+      ),
+    );
+  } catch (e) {
+    return Level.info;
+  }
+}
+
+/// 读取持久化的播放页调试区日志级别名称
+String loadSavedLogLevelName() => logLevelToName(loadSavedLogLevel());
+
+/// 应用并持久化播放页调试区日志级别（仅影响调试区缓冲，不影响日志文件）
+Future<void> saveLogLevelName(String name) async {
+  final level = parseLogLevelName(name);
+  yakushiinLogBuffer.setMinLevel(level);
+  try {
+    await yakushiinRuntimeEnvironment.dataEngineForAppSettings.put(
+      logLevelSettingKey,
+      logLevelToName(level),
+    );
+  } catch (e) {
+    yakushiinLogger.w("保存播放页调试区日志级别失败:$e");
+  }
+}
+
+class _YakushiinLogEntry {
+  final Level level;
+  final String line;
+
+  const _YakushiinLogEntry(this.level, this.line);
+}
+
 class YakushiinLogBuffer extends LogOutput {
-  /// 缓冲区最大行数，超出后丢弃最旧的日志
+  /// 调试区最多显示的日志行数
   static const int maxLines = 200;
+
+  /// 缓冲区内部保留的原始日志行数（便于切换日志级别后回看历史）
+  static const int maxStoredLines = 2000;
 
   /// 合并刷新间隔，避免高频日志频繁触发 UI 重建
   static const Duration flushInterval = Duration(milliseconds: 300);
@@ -45,9 +133,21 @@ class YakushiinLogBuffer extends LogOutput {
   /// 当前缓冲的日志文本（最新在最上），UI 通过 ValueListenableBuilder 监听
   final ValueNotifier<String> text = ValueNotifier<String>("");
 
-  final List<String> _lines = [];
-  final List<String> _pending = [];
+  /// 当前调试区显示的最低日志级别（默认 INFO；仅影响调试区，不影响日志文件）
+  final ValueNotifier<Level> minLevel = ValueNotifier<Level>(Level.info);
+
+  final List<_YakushiinLogEntry> _entries = [];
+  final List<_YakushiinLogEntry> _pending = [];
   Timer? _flushTimer;
+
+  /// 切换调试区显示的最低日志级别，并立即刷新已缓存的日志文本
+  void setMinLevel(Level level) {
+    if (minLevel.value == level) {
+      return;
+    }
+    minLevel.value = level;
+    _rebuildText();
+  }
 
   @override
   void output(OutputEvent event) {
@@ -60,8 +160,8 @@ class YakushiinLogBuffer extends LogOutput {
     final errorText =
         event.origin.error == null ? "" : " | ${event.origin.error}";
     final line = "[$timeText][$levelText] ${event.origin.message}$errorText";
-    // 最新日志插到最前面
-    _pending.insert(0, line);
+    // 最新日志插到最前面（全部级别都保留在缓冲中，显示时再按级别过滤）
+    _pending.insert(0, _YakushiinLogEntry(event.origin.level, line));
     _flushTimer ??= Timer(flushInterval, _flush);
   }
 
@@ -70,12 +170,27 @@ class YakushiinLogBuffer extends LogOutput {
     if (_pending.isEmpty) {
       return;
     }
-    _lines.insertAll(0, _pending);
+    _entries.insertAll(0, _pending);
     _pending.clear();
-    if (_lines.length > maxLines) {
-      _lines.removeRange(maxLines, _lines.length);
+    if (_entries.length > maxStoredLines) {
+      _entries.removeRange(maxStoredLines, _entries.length);
     }
-    text.value = _lines.join(Platform.lineTerminator);
+    _rebuildText();
+  }
+
+  void _rebuildText() {
+    final threshold = minLevel.value;
+    final visibleLines = <String>[];
+    for (final entry in _entries) {
+      if (entry.level < threshold) {
+        continue;
+      }
+      visibleLines.add(entry.line);
+      if (visibleLines.length >= maxLines) {
+        break;
+      }
+    }
+    text.value = visibleLines.join(Platform.lineTerminator);
   }
 }
 

@@ -30,6 +30,7 @@ class YakushiinRuntimeEnvironment {
 
   late Box<GatewaySetting> dataEngineForGatewaySetting;
   late Box<NoaPlayerV2PlayList> dataEngineForV2PlayList;
+  late Box<String> dataEngineForAppSettings;
 
   Future<void> init() async {
     if ((Platform.isWindows) || (Platform.isMacOS) || (Platform.isLinux)) {
@@ -82,6 +83,7 @@ class YakushiinRuntimeEnvironment {
     dataEngineForV2PlayList = await Hive.openBox<NoaPlayerV2PlayList>(
       noaPlayerV2PlayListBox,
     );
+    dataEngineForAppSettings = await Hive.openBox<String>(appSettingsBox);
   }
 }
 

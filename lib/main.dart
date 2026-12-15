@@ -35,6 +35,8 @@ void main() async {
   WidgetsBinding widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
   FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
   await yakushiinRuntimeEnvironment.init();
+  // 应用播放页调试区日志级别设置（默认 INFO；日志文件仍记录全量日志）
+  yakushiinLogBuffer.setMinLevel(loadSavedLogLevel());
 
   // 配置音频会话（必须在 MediaKit 初始化之前），按配置的声音通道应用；
   // 失败时回退音乐通道，避免移动端因音频会话配置异常卡在启动阶段
@@ -86,35 +88,6 @@ void main() async {
     });
   }
   await yakushiinLoggerInstance.loggerInit();
-  // 同步 Android 深链接注册状态（iOS 由 Info.plist 静态注册）
-  await syncDeepLinkRegistration();
-  try {
-    final savedP2P = yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
-        .getAt(0);
-    if (savedP2P?.p2pEnabled == true) {
-      final musicFiles =
-          yakushiinRuntimeEnvironment.musicDir
-              .listSync()
-              .whereType<File>()
-              .map((f) => f.path.split(Platform.pathSeparator).last)
-              .where((name) => RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(name))
-              .toList();
-      await NoaP2PBridge.instance.apply(
-        enabled: true,
-        token: savedP2P!.gatewayToken,
-        apiUrl: savedP2P.gatewayAddress,
-        deviceId: "",
-        deviceName:
-            savedP2P.p2pDeviceId.isNotEmpty
-                ? savedP2P.p2pDeviceId
-                : "YakushiinPlayer",
-        musicDir: yakushiinRuntimeEnvironment.musicDir.path,
-      );
-      await NoaP2PBridge.instance.setAllowedMD5s(musicFiles);
-    }
-  } catch (e) {
-    yakushiinLogger.w("启动时恢复组网设置失败：$e");
-  }
   // if (yakushiinRuntimeEnvironment.isAndroidPlatform) {
   //   await FlutterBackground.hasPermissions;
   // final androidConfig = FlutterBackgroundAndroidConfig(
@@ -167,34 +140,6 @@ void main() async {
     yakushiinLogger.e("AudioService 异步错误: $error");
   });
 
-  // 电池优化
-  if (yakushiinRuntimeEnvironment.isAndroidPlatform) {
-    bool? isBatteryOptimizationDisabled =
-        await DisableBatteryOptimization.isBatteryOptimizationDisabled;
-    yakushiinLogger.i("Android 系统电池优化状态关闭情况:$isBatteryOptimizationDisabled");
-    if (isBatteryOptimizationDisabled != null &&
-        isBatteryOptimizationDisabled) {
-      // 没有开启电池优化
-    } else {
-      await DisableBatteryOptimization.showDisableBatteryOptimizationSettings();
-    }
-    bool? isManBatteryOptimizationDisabled =
-        await DisableBatteryOptimization
-            .isManufacturerBatteryOptimizationDisabled;
-    if (isManBatteryOptimizationDisabled != null &&
-        isManBatteryOptimizationDisabled) {
-      // 没有开启电池优化
-      yakushiinLogger.i(
-        "Android 厂商电池优化状态关闭情况:$isManBatteryOptimizationDisabled",
-      );
-    } else {
-      await DisableBatteryOptimization.showDisableManufacturerBatteryOptimizationSettings(
-        "温馨提示",
-        "设备开启了厂商电池优化功能，为正常运行，请将本软件添加到白名单喵",
-      );
-    }
-  }
-
   MediaKit.ensureInitialized();
   //  yakushiinBackgroundPlayerHandler = await AudioService.init(
   //   builder: () => AudioPlayerHandler(),
@@ -205,6 +150,76 @@ void main() async {
   //   ),
   // );
   runApp(ProviderScope(child: YakushiinPlayer(savedThemeMode: savedThemeMode)));
+  // 首帧完成后再执行不影响启动展示的任务：避免移动端在 runApp 前被网络连接、
+  // 系统电池优化设置页跳转等耗时操作阻塞，表现为开屏一直卡在原生 splashscreen
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(syncDeepLinkRegistration());
+    unawaited(_restoreP2PFromSavedSetting());
+    unawaited(_checkAndroidBatteryOptimization());
+  });
+}
+
+/// 启动时恢复组网设置（放到首帧之后执行，避免原生启动图被网络连接阻塞）
+Future<void> _restoreP2PFromSavedSetting() async {
+  try {
+    final savedP2P = yakushiinRuntimeEnvironment.dataEngineForGatewaySetting
+        .getAt(0);
+    if (savedP2P?.p2pEnabled != true) {
+      return;
+    }
+    final musicFiles =
+        yakushiinRuntimeEnvironment.musicDir
+            .listSync()
+            .whereType<File>()
+            .map((f) => f.path.split(Platform.pathSeparator).last)
+            .where((name) => RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(name))
+            .toList();
+    await NoaP2PBridge.instance.apply(
+      enabled: true,
+      token: savedP2P!.gatewayToken,
+      apiUrl: savedP2P.gatewayAddress,
+      deviceId: "",
+      deviceName:
+          savedP2P.p2pDeviceId.isNotEmpty
+              ? savedP2P.p2pDeviceId
+              : "YakushiinPlayer",
+      musicDir: yakushiinRuntimeEnvironment.musicDir.path,
+    );
+    await NoaP2PBridge.instance.setAllowedMD5s(musicFiles);
+  } catch (e) {
+    yakushiinLogger.w("启动时恢复组网设置失败：$e");
+  }
+}
+
+/// Android 电池优化引导（放到首帧之后执行，避免启动阶段跳转系统设置页卡启动图）
+Future<void> _checkAndroidBatteryOptimization() async {
+  if (!yakushiinRuntimeEnvironment.isAndroidPlatform) {
+    return;
+  }
+  try {
+    bool? isBatteryOptimizationDisabled =
+        await DisableBatteryOptimization.isBatteryOptimizationDisabled;
+    yakushiinLogger.i("Android 系统电池优化状态关闭情况:$isBatteryOptimizationDisabled");
+    if (isBatteryOptimizationDisabled != true) {
+      await DisableBatteryOptimization.showDisableBatteryOptimizationSettings();
+    }
+    bool? isManBatteryOptimizationDisabled =
+        await DisableBatteryOptimization
+            .isManufacturerBatteryOptimizationDisabled;
+    if (isManBatteryOptimizationDisabled == true) {
+      // 没有开启电池优化
+      yakushiinLogger.i(
+        "Android 厂商电池优化状态关闭情况:$isManBatteryOptimizationDisabled",
+      );
+    } else {
+      await DisableBatteryOptimization.showDisableManufacturerBatteryOptimizationSettings(
+        "温馨提示",
+        "设备开启了厂商电池优化功能，为正常运行，请将本软件添加到白名单喵",
+      );
+    }
+  } catch (e) {
+    yakushiinLogger.w("Android 电池优化检查失败：$e");
+  }
 }
 
 class YakushiinPlayer extends ConsumerWidget {

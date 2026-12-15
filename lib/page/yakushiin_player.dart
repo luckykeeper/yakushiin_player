@@ -18,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:logger/logger.dart' show Level;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:pedometer/pedometer.dart';
@@ -33,8 +34,10 @@ import 'package:yakushiin_player/model/yakushiin_background_player.dart';
 import 'package:yakushiin_player/model/yakushiin_logger.dart';
 import 'package:yakushiin_player/model/yakushiin_windows_feature_window_pin_top.dart';
 import 'package:yakushiin_player/services/noa_p2p_bridge.dart';
+import 'package:yakushiin_player/subfunction/playlist_search.dart';
 import 'package:yakushiin_player/theme/font.dart';
 import 'package:yakushiin_player/yakushiin_widgets/clock.dart';
+import 'package:yakushiin_player/yakushiin_widgets/current_playlist_dialog.dart';
 import 'package:yakushiin_player/yakushiin_widgets/p2p_status_table.dart';
 import 'package:yakushiin_player/yakushiin_widgets/weather_icon.dart';
 
@@ -193,38 +196,102 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   late LocationSettings locationSettings;
 
   Position? currentPosition;
+  // 调试区展示的定位状态说明（是否获取到定位/失败原因）
+  String locationStatusText = "未获取";
 
-  // 该平台/系统设置下永远拿不到定位（如 PC 端位置服务未开启、权限被永久拒绝）时
+  // 该平台/系统设置下永远拿不到定位（如权限被系统永久拒绝）时
   // 置为 true 并停止定时重试；权限只是暂时未授予时保持 false，按原逻辑继续重试
   bool locationUnavailableStopRetry = false;
 
   Future<Position> _determinePosition() async {
-    bool serviceEnabled;
-    LocationPermission permission;
+    final isWindows = Platform.isWindows;
+    bool serviceEnabled = false;
+    LocationPermission permission = LocationPermission.denied;
+    bool permissionCheckFailed = false;
+    locationStatusText = "正在获取";
 
-    serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    try {
+      serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    } catch (e) {
+      yakushiinLogger.w("检查位置服务状态失败:$e");
+      if (!isWindows) {
+        locationStatusText = "检查位置服务状态失败:$e";
+        rethrow;
+      }
+    }
     if (!serviceEnabled) {
-      yakushiinLogger.e('位置服务已被禁用');
-      return Future.error('位置服务已被禁用');
+      if (!isWindows) {
+        locationStatusText = "位置服务已被禁用";
+        yakushiinLogger.e('位置服务已被禁用');
+        return Future.error('位置服务已被禁用');
+      }
+      // Windows 的 LocationStatus 可能因位置提供器未就绪或系统隐私设置返回不可用，
+      // 不按平台写死为“不获取”，继续尝试权限检查与实际取位置，以能否取到为准
+      yakushiinLogger.w('Windows 位置服务状态检查为不可用，继续尝试实际获取定位');
     }
 
-    permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-      if (permission == LocationPermission.denied) {
-        yakushiinLogger.e('位置权限已被阻止');
-        return Future.error('位置权限已被阻止');
+    try {
+      permission = await Geolocator.checkPermission();
+    } catch (e) {
+      locationStatusText = "检查定位权限失败:$e";
+      yakushiinLogger.w("检查定位权限失败:$e");
+      if (!isWindows) {
+        rethrow;
+      }
+      permissionCheckFailed = true;
+    }
+    if (!permissionCheckFailed && permission == LocationPermission.denied) {
+      try {
+        permission = await Geolocator.requestPermission();
+      } catch (e) {
+        locationStatusText = "请求定位权限失败:$e";
+        yakushiinLogger.w("请求定位权限失败:$e");
+        if (!isWindows) {
+          rethrow;
+        }
+        permissionCheckFailed = true;
+      }
+      if (!permissionCheckFailed && permission == LocationPermission.denied) {
+        if (isWindows) {
+          yakushiinLogger.w('Windows 位置权限请求结果为拒绝，继续尝试实际获取定位');
+        } else {
+          locationStatusText = "位置权限已被阻止";
+          yakushiinLogger.e('位置权限已被阻止');
+          return Future.error('位置权限已被阻止');
+        }
       }
     }
 
-    if (permission == LocationPermission.deniedForever) {
-      yakushiinLogger.e('位置权限已经被永久禁止');
-      return Future.error('位置权限已经被永久禁止');
+    if (!permissionCheckFailed &&
+        permission == LocationPermission.deniedForever) {
+      if (isWindows) {
+        // geolocator_windows 会把 RequestAccessAsync 的 Unspecified 映射为 deniedForever，
+        // 不能等同于移动端“永久拒绝”，继续尝试实际获取并保留定时重试
+        yakushiinLogger.w('Windows 位置权限未授予（请检查 Windows 位置隐私设置），继续尝试实际获取定位');
+      } else {
+        locationStatusText = "位置权限已经被永久禁止";
+        yakushiinLogger.e('位置权限已经被永久禁止');
+        return Future.error('位置权限已经被永久禁止');
+      }
     }
 
-    return await Geolocator.getCurrentPosition(
-      locationSettings: locationSettings,
-    );
+    try {
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: locationSettings,
+      );
+      locationStatusText = "已获取";
+      yakushiinLogger.i(
+        "定位获取成功: ${position.latitude}, ${position.longitude}",
+      );
+      return position;
+    } on TimeoutException {
+      locationStatusText = "获取定位超时";
+      yakushiinLogger.w("获取定位超时");
+      return Future.error('获取定位超时');
+    } catch (e) {
+      locationStatusText = "获取定位失败:$e";
+      rethrow;
+    }
   }
 
   // 天气
@@ -240,18 +307,27 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
       yakushiinLogger.w("尚未设置天气 API Key ，无法获取天气信息");
       return;
     }
-    if (yakushiinWeatherApiKey.isEmpty) {
-      yakushiinLogger.w("尚未设置天气 API Key ，无法获取天气信息");
-      return;
+    final hasWeatherApiKey = yakushiinWeatherApiKey.isNotEmpty;
+    if (!hasWeatherApiKey) {
+      if (!Platform.isWindows) {
+        yakushiinLogger.w("尚未设置天气 API Key ，无法获取天气信息");
+        return;
+      }
+      // Windows 定位功能不依赖天气 API Key：即使未配置天气 Key 也尝试获取定位，
+      // 以便调试区显示当前是否能获取到定位
+      yakushiinLogger.i("尚未设置天气 API Key，跳过天气获取，仅尝试获取定位");
     }
-    yakushiinLogger.i("调用：获取定位和天气");
+    yakushiinLogger.i(hasWeatherApiKey ? "调用：获取定位和天气" : "调用：获取定位");
     try {
       currentPosition = await _determinePosition();
       if (mounted) {
         setState(() {});
       }
     } catch (e) {
-      // 进入页面尝试后判断：平台本身无法获取定位时，取消定时器，不再定时尝试
+      if (locationStatusText == "正在获取") {
+        locationStatusText = "获取定位失败:$e";
+      }
+      // 进入页面尝试后判断：平台本身永久无法获取定位时，取消定时器，不再定时尝试
       if (_isLocationUnavailable(e)) {
         locationUnavailableStopRetry = true;
         getLocationAndWeatherTimer?.cancel();
@@ -264,13 +340,23 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
           title: "⛔当前平台无法获取定位，已停止定时获取:$e",
           titleStyle: styleFontSimkai,
         );
+        if (mounted) {
+          setState(() {});
+        }
         return;
       }
       yakushiinLogger.e("获取定位信息异常:$e");
       try {
         currentPosition = await Geolocator.getLastKnownPosition();
+        if (currentPosition != null) {
+          locationStatusText = "已获取（历史位置）";
+        } else if (locationStatusText == "正在获取" ||
+            locationStatusText.startsWith("获取定位失败")) {
+          locationStatusText = "暂时无法获取定位";
+        }
       } catch (e) {
         yakushiinLogger.w("暂时无法获取定位:$e");
+        locationStatusText = "暂时无法获取定位:$e";
         BotToast.showSimpleNotification(
           duration: const Duration(seconds: 2),
           hideCloseButton: false,
@@ -278,10 +364,23 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
           title: "⛔暂时无法获取定位:$e",
           titleStyle: styleFontSimkai,
         );
+        if (mounted) {
+          setState(() {});
+        }
         return;
+      }
+      if (mounted) {
+        setState(() {});
       }
     }
     yakushiinLogger.d("currentPosition:$currentPosition");
+
+    if (!hasWeatherApiKey) {
+      if (mounted) {
+        setState(() {});
+      }
+      return;
+    }
 
     WeatherFactory yakushiinWeatherFactory = WeatherFactory(
       yakushiinWeatherApiKey,
@@ -813,25 +912,49 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
   }
 
   // 判断是否属于「该平台/系统设置下永远拿不到定位」的情况：
-  // 1、PC 端位置服务未开启（Windows 桌面端常见，重试也不会成功）
-  // 2、定位权限被系统永久拒绝（不再弹授权框，重试无意义）
-  // 权限只是暂时未授予（denied，可弹系统授权框）等可恢复情况不在此列，继续按原逻辑定时重试
+  // 仅移动端定位权限被系统永久拒绝（不再弹授权框，重试无意义）视为永久不可用；
+  // Windows/桌面端的位置服务未开启、权限未授予、RequestAccess 失败、超时等
+  // 均保留定时重试（不按平台写死为不获取），用户调整系统设置后可以恢复
   bool _isLocationUnavailable(Object e) {
     final msg = e.toString();
-    if (msg.contains("位置权限已经被永久禁止")) {
-      return true;
+    return msg.contains("位置权限已经被永久禁止");
+  }
+
+  // 显示宽高：mpv 的 dw/dh 已按像素宽高比（Aspect/PAR）修正，但未应用旋转；
+  // 旋转 90/270 度时需交换宽高（与 media_kit 计算显示尺寸的逻辑一致）。
+  // dw/dh 无效时回退到解码宽高，并同样按旋转交换；无有效值返回 null。
+  bool get _videoRotatedSideways {
+    final rotate = nowPlayingVideoParams.rotate ?? 0;
+    final normalized = ((rotate % 360) + 360) % 360;
+    return normalized == 90 || normalized == 270;
+  }
+
+  int? get _displayVideoWidth {
+    final dw = nowPlayingVideoParams.dw;
+    final dh = nowPlayingVideoParams.dh;
+    if (dw != null && dw > 0 && dh != null && dh > 0) {
+      return _videoRotatedSideways ? dh : dw;
     }
-    if (msg.contains("位置服务已被禁用") &&
-        yakushiinRuntimeEnvironment.isDesktopPlatform) {
-      return true;
+    final w = nowPlayingVideoParams.w;
+    final h = nowPlayingVideoParams.h;
+    if (w != null && w > 0 && h != null && h > 0) {
+      return _videoRotatedSideways ? h : w;
     }
-    // geolocator_windows 的 PlatformException：Windows 定位服务未运行/无法启动
-    if (msg.contains("RequestAccess failed") ||
-        msg.contains("Geolocation Service") ||
-        msg.contains("无法启动服务")) {
-      return true;
+    return null;
+  }
+
+  int? get _displayVideoHeight {
+    final dw = nowPlayingVideoParams.dw;
+    final dh = nowPlayingVideoParams.dh;
+    if (dw != null && dw > 0 && dh != null && dh > 0) {
+      return _videoRotatedSideways ? dw : dh;
     }
-    return false;
+    final w = nowPlayingVideoParams.w;
+    final h = nowPlayingVideoParams.h;
+    if (w != null && w > 0 && h != null && h > 0) {
+      return _videoRotatedSideways ? w : h;
+    }
+    return null;
   }
 
   // 运行日志按级别染色：DEBUG/TRACE 灰色，WARNING 黄色，ERROR/FATAL/WTF 红色，INFO 白色
@@ -916,6 +1039,12 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
     });
     initPedometerPlatformState();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      // 提前预热歌单搜索拼音索引（后台 isolate），避免首次打开“当前歌单”卡顿
+      if (mounted) {
+        prewarmPlaylistSearchIndex(
+          ref.read(currentPlayList).musicList ?? const [],
+        );
+      }
       if (Platform.isIOS) {
         await _loadIOSAudioSessionCategory();
       }
@@ -969,6 +1098,9 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
       locationSettings = LocationSettings(
         accuracy: LocationAccuracy.high,
         distanceFilter: 100,
+        // Windows 的 GetGeopositionAsync 在无定位提供器时可能长时间不返回，
+        // 加超时以便判断是否能获取到定位并保留定时重试
+        timeLimit: Platform.isWindows ? const Duration(seconds: 15) : null,
       );
     }
 
@@ -2493,105 +2625,17 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
                     onPressed: () {
                       final playlist = ref.read(currentPlayList);
                       final currentIndex = nowPlayingIndex;
-                      const double buttonHeight = 32.0; // 按钮自身高度
-                      const double gapHeight = 10.0; // 项间距
-                      const double itemExtent =
-                          buttonHeight + gapHeight; // 总项高 42.0
-
-                      final scrollController = ScrollController();
-
                       showDialog(
                         context: context,
-                        builder: (ctx) {
-                          return AlertDialog(
-                            title: Text(
-                              "当前歌单：${playlist.playListName} (${currentIndex + 1}/${playlist.musicList!.length})",
+                        builder:
+                            (ctx) => CurrentPlaylistDialog(
+                              playlist: playlist,
+                              currentIndex: currentIndex,
+                              onSelected: (index) {
+                                yakushiinPlayer.jump(index);
+                              },
                             ),
-                            content: SizedBox(
-                              width: double.maxFinite,
-                              child: ListView.builder(
-                                controller: scrollController,
-                                itemCount: playlist.musicList!.length,
-                                itemExtent: itemExtent, // 每个项占用固定高度
-                                itemBuilder: (context, index) {
-                                  final isNowPlaying = index == currentIndex;
-                                  return Column(
-                                    children: [
-                                      // 按钮固定在 32 高度内
-                                      SizedBox(
-                                        height: buttonHeight,
-                                        child: ElevatedButton(
-                                          style: ButtonStyle(
-                                            backgroundColor:
-                                                isNowPlaying
-                                                    ? WidgetStateProperty.all(
-                                                      Colors.grey[300],
-                                                    )
-                                                    : null,
-                                            padding: WidgetStateProperty.all(
-                                              const EdgeInsets.symmetric(
-                                                horizontal: 12,
-                                                vertical: 0,
-                                              ),
-                                            ),
-                                          ),
-                                          onPressed: () {
-                                            yakushiinPlayer.jump(index);
-                                            Navigator.of(context).pop();
-                                          },
-                                          child: Row(
-                                            children: [
-                                              Text(
-                                                "${index + 1}",
-                                                style: styleFontSimkai,
-                                              ),
-                                              const SizedBox(width: 8),
-                                              Expanded(
-                                                child: Text(
-                                                  playlist
-                                                          .musicList![index]
-                                                          .videoName ??
-                                                      '',
-                                                  style: styleFontSimkai,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                      // 间距
-                                      const SizedBox(height: gapHeight),
-                                    ],
-                                  );
-                                },
-                              ),
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.of(ctx).pop(),
-                                child: const Text("返回"),
-                              ),
-                            ],
-                          );
-                        },
                       );
-
-                      // 自动滚动到当前歌曲
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (!scrollController.hasClients) return;
-                        final viewportHeight =
-                            scrollController.position.viewportDimension;
-                        final targetOffset =
-                            (currentIndex * itemExtent) - viewportHeight * 0.2;
-                        final clampedOffset = targetOffset.clamp(
-                          scrollController.position.minScrollExtent,
-                          scrollController.position.maxScrollExtent,
-                        );
-                        scrollController.jumpTo(clampedOffset);
-                      });
                     },
                     label: Text("当前歌单", style: styleFontSimkai),
                     icon: Icon(Icons.list_rounded),
@@ -2713,7 +2757,7 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
                 child: Column(
                   children: [
                     Text(
-                      "当前视频参数: 硬解 ${nowPlayingVideoParams.hwPixelformat} | 软解 ${nowPlayingVideoParams.pixelformat} | 宽 ${nowPlayingVideoParams.w} | 高 ${nowPlayingVideoParams.h} | 方向 ${nowPlayingVideoParams.rotate} | 修正宽 ${nowPlayingVideoParams.dw} | 修正高 ${nowPlayingVideoParams.dh} | Anime4K: $anime4kStatus",
+                      "当前视频参数: 硬解 ${nowPlayingVideoParams.hwPixelformat} | 软解 ${nowPlayingVideoParams.pixelformat} | 宽 ${nowPlayingVideoParams.w} | 高 ${nowPlayingVideoParams.h} | 方向 ${nowPlayingVideoParams.rotate ?? 0} | 修正宽 ${_displayVideoWidth ?? "unknown"} | 修正高 ${_displayVideoHeight ?? "unknown"} | Anime4K: $anime4kStatus",
                       style: styleFontSimkaiBoldLarge,
                     ),
                   ],
@@ -2801,7 +2845,7 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
                 child: Column(
                   children: [
                     Text(
-                      "定位:精度=> ${locationSettings.accuracy} | 经度=>${currentPosition == null ? "unknown" : currentPosition?.longitude} | 纬度=>${currentPosition == null ? "unknown" : currentPosition?.latitude}",
+                      "定位:状态=> $locationStatusText | 精度=> ${locationSettings.accuracy} | 经度=>${currentPosition == null ? "unknown" : currentPosition?.longitude} | 纬度=>${currentPosition == null ? "unknown" : currentPosition?.latitude}",
                       style: styleFontSimkaiBoldLarge,
                     ),
                   ],
@@ -2830,15 +2874,20 @@ class _YakushiinPlayerPageState extends ConsumerState<YakushiinPlayerPage> {
                 ),
               ),
               const Divider(),
-              ExcludeSemantics(
-                child: Column(
-                  children: [
-                    Text(
-                      "运行日志（最新在最上，最多显示 ${YakushiinLogBuffer.maxLines} 行）：",
-                      style: styleFontSimkaiCyanBold,
+              ValueListenableBuilder<Level>(
+                valueListenable: yakushiinLogBuffer.minLevel,
+                builder: (context, minLevel, _) {
+                  return ExcludeSemantics(
+                    child: Column(
+                      children: [
+                        Text(
+                          "运行日志（级别 ≥ ${minLevel.name.toUpperCase()}，最新在最上，最多显示 ${YakushiinLogBuffer.maxLines} 行；仅调试区按级别过滤，日志文件仍为全量）：",
+                          style: styleFontSimkaiCyanBold,
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  );
+                },
               ),
               // 日志显示区域：限制高度不撑爆页面，内部可滚动，防止日志刷屏卡顿
               // 宽度始终占满应用宽度（不随文本内容伸缩）

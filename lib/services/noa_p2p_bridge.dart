@@ -258,7 +258,13 @@ class NoaP2PBridge {
     };
     try {
       if (Platform.isAndroid || Platform.isIOS) {
-        final ok = await _channel.invokeMethod<bool>('start', params) ?? false;
+        // 原生 start 内会同步拨号 WSS 中继，弱网/不可达时可能长时间不返回；
+        // 加超时避免 Dart 侧无限等待（启动恢复已移至首帧之后，不阻塞 splash）
+        final ok =
+            await _channel
+                    .invokeMethod<bool>('start', params)
+                    .timeout(const Duration(seconds: 45)) ??
+                false;
         if (!ok) throw const FormatException('移动端 Go 核心启动失败');
       } else {
         final result = _Result.fromJson(
@@ -283,9 +289,11 @@ class NoaP2PBridge {
     if (!_started) return;
     try {
       if (Platform.isAndroid || Platform.isIOS) {
-        await _channel.invokeMethod<bool>('setAllowedMD5s', <String, String>{
-          'json': jsonEncode(md5s),
-        });
+        await _channel
+            .invokeMethod<bool>('setAllowedMD5s', <String, String>{
+              'json': jsonEncode(md5s),
+            })
+            .timeout(const Duration(seconds: 10));
       } else {
         final result = _Result.fromJson(
           jsonDecode(
@@ -434,7 +442,9 @@ class NoaP2PBridge {
     if (!_started) return;
     try {
       if (Platform.isAndroid || Platform.isIOS) {
-        await _channel.invokeMethod<bool>('stop');
+        await _channel
+            .invokeMethod<bool>('stop')
+            .timeout(const Duration(seconds: 10));
       } else {
         await Isolate.run(_desktopStop);
       }
